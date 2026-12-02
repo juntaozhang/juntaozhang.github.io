@@ -1,0 +1,13 @@
+# Maven 构建产物
+spark-kafka-listener/target/
+examples/target/
+
+# 本地故障转移事件与临时文件
+spark-metrics-failover/
+*.log
+tmp/
+
+# Python 测试与缓存产物
+__pycache__/
+*.py[cod]
+.pytest_cache/

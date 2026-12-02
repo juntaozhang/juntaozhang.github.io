@@ -1,0 +1,89 @@
+# Kafka 单节点（KRaft 模式，无需 ZooKeeper）+ Kafka-UI 监控面板
+# 用法:
+#   docker compose -f docker/docker-compose-kafka.yml up -d            # 仅 Kafka
+#   docker compose -f docker/docker-compose-kafka.yml --profile ui up -d   # Kafka + Kafka-UI
+#   docker compose -f docker/docker-compose-kafka.yml ps
+#   docker compose -f docker/docker-compose-kafka.yml down        # 停止
+#   docker compose -f docker/docker-compose-kafka.yml down -v     # 停止并清空数据
+#
+# 端口:
+#   29092  宿主机访问 Kafka 的端口（Spark Listener 连这个: localhost:29092）
+#   9092   容器网络内部访问（kafka:9092）
+#   8080   Kafka-UI Web 面板 -> http://localhost:8088
+services:
+  kafka:
+    image: apache/kafka:3.7.2
+    container_name: spark-monitor-kafka
+    restart: unless-stopped
+    ports:
+      - "29092:29092"
+    environment:
+      # ---- KRaft 单节点: broker 与 controller 合一 ----
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      # ---- 监听器: 容器内网 9092 / 宿主机 29092 / 控制器 9093 ----
+      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9092,PLAINTEXT_HOST://0.0.0.0:29092,CONTROLLER://0.0.0.0:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,PLAINTEXT_HOST://localhost:29092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      # ---- 单节点副本因子 ----
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+      KAFKA_LOG_RETENTION_HOURS: 72
+      KAFKA_MESSAGE_MAX_BYTES: 10485760
+      CLUSTER_ID: MkU3OEVBNTcwNTJENDM2Qk
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list || exit 1"]
+      interval: 10s
+      timeout: 10s
+      retries: 10
+
+  kafka-ui:
+    # 原 provectus/kafka-ui 已迁移到 Kafbat 社区
+    image: kafbat/kafka-ui:latest
+    profiles: ["ui"]
+    container_name: spark-monitor-kafka-ui
+    restart: unless-stopped
+    depends_on:
+      kafka:
+        condition: service_healthy
+    ports:
+      - "8088:8080"
+    environment:
+      KAFKA_CLUSTERS_0_NAME: local
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:9092
+      DYNAMIC_CONFIG_ENABLED: "true"
+
+  # ---- 大集群批作业指标接入方案：Pushgateway（短命 Spark driver 推送，Prometheus 拉网关）----
+  pushgateway:
+    image: prom/pushgateway:v1.9.0
+    profiles: ["monitor"]
+    container_name: spark-monitor-pushgateway
+    restart: unless-stopped
+    ports:
+      - "9091:9091"
+
+  prometheus:
+    image: prom/prometheus:v2.54.1
+    profiles: ["monitor"]
+    container_name: spark-monitor-prometheus
+    restart: unless-stopped
+    depends_on:
+      - pushgateway
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=7d
+
+volumes:
+  kafka-data:

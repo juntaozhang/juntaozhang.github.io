@@ -1,0 +1,26 @@
+# Prometheus 抓取配置（大集群批作业的 pushgateway 模式）
+# 短命的 Spark driver 主动把指标 POST 到 pushgateway，Prometheus 只拉这一个稳定网关。
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+scrape_configs:
+  # Pushgateway 自身 + 所有作业推送上来的指标（按 job/instance 标签区分）
+  - job_name: "pushgateway"
+    honor_labels: true          # 保留推送方指定的 job/app 标签，不被覆盖
+    static_configs:
+      - targets: ["pushgateway:9091"]
+
+  # 长服务（如常驻 Spark Thrift Server / streaming 作业）可直接走服务发现或静态拉取：
+  # - job_name: "spark-drivers"
+  #   kubernetes_sd_configs:
+  #     - role: pod
+  #   relabel_configs:
+  #     - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_scrape]
+  #       action: keep
+  #       regex: "true"
+  #     - source_labels: [__address__, __meta_kubernetes_pod_annotation_prometheus_io_port]
+  #       action: replace
+  #       regex: ([^:]+)(?::\d+)?;(\d+)
+  #       replacement: $1:$2
+  #       target_label: __address__

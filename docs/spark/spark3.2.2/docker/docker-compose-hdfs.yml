@@ -1,0 +1,24 @@
+services:
+  namenode:
+    image: docker.m.daocloud.io/bde2020/hadoop-namenode:2.0.0-hadoop3.2.1-java8
+    container_name: hdfs-namenode
+    hostname: namenode
+    environment:
+      - CLUSTER_NAME=test
+      - HDFS_CONF_dfs_permissions_enabled=false
+      - CORE_CONF_fs_defaultFS=hdfs://namenode:8020
+    ports:
+      - "8020:8020"
+      - "9870:9870"
+    networks: [hdfsnet]
+  datanode:
+    image: docker.m.daocloud.io/bde2020/hadoop-datanode:2.0.0-hadoop3.2.1-java8
+    container_name: hdfs-datanode
+    hostname: datanode
+    environment:
+      - CORE_CONF_fs_defaultFS=hdfs://namenode:8020
+      - HDFS_CONF_dfs_permissions_enabled=false
+    depends_on: [namenode]
+    networks: [hdfsnet]
+networks:
+  hdfsnet:

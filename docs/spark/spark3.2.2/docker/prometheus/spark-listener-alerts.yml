@@ -1,0 +1,68 @@
+# ============================================================
+# KafkaSparkListener 自监控告警规则（Prometheus Alertmanager）
+# 加载方式：在 prometheus.yml 增加 rule_files，或直接并入现有规则文件
+#   rule_files:
+#     - /etc/prometheus/spark-listener-alerts.yml
+#
+# 指标来源：
+#   - Pushgateway 推送的 spark_kafka_listener_*（批作业，instance=appId）
+#   - Pushgateway 内置 push_time_seconds / push_failure_time_seconds
+# 注意：批作业正常结束后分组会冻结，判"存活"必须结合 push_time_seconds 新鲜度；
+#       短命批作业的死信开关更推荐在 Kafka 下游（Flink）用 heartbeat 时间戳实现。
+# ============================================================
+groups:
+  - name: spark-kafka-listener
+    rules:
+      # P0: 常驻/长作业的 listener 停止推送（3 个周期没刷新 push_time 即失联）
+      - alert: SparkListenerPushStale
+        expr: time() - push_time_seconds{job="spark-listener"} > 90
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: "Spark listener 停止推送 (app={{ $labels.instance }})"
+          description: "Pushgateway 分组超过 90s 未更新，driver 挂了或 listener 失效。"
+
+      # P0: listener 初始化失败被禁用（监控完全没在工作）
+      - alert: SparkListenerDisabled
+        expr: spark_kafka_listener_disabled == 1
+        for: 30s
+        labels: { severity: critical }
+        annotations:
+          summary: "Spark listener 已禁用 (app={{ $labels.instance }})"
+
+      # P1: 存在发送失败（Kafka 抖动或不可达）
+      - alert: SparkListenerSendFailed
+        expr: spark_kafka_listener_events_send_failed_total > 0
+        for: 30s
+        labels: { severity: warning }
+        annotations:
+          summary: "Spark listener 发送失败 (app={{ $labels.instance }}, fails={{ $value }})"
+
+      # P1: 队列满丢弃事件（生产速度 > 发送速度，监控数据缺口）
+      - alert: SparkListenerEventsDropped
+        expr: spark_kafka_listener_events_dropped_total > 0
+        for: 30s
+        labels: { severity: warning }
+
+      # P1: 关闭排空超时放弃事件（应用退出前 Kafka 没追上）
+      - alert: SparkListenerAbandonedOnShutdown
+        expr: spark_kafka_listener_events_abandoned_on_shutdown_total > 0
+        labels: { severity: warning }
+
+      # P1: Pushgateway 推送本身失败
+      - alert: SparkListenerPushFailed
+        expr: push_failure_time_seconds{job="spark-listener"} > 0
+        for: 30s
+        labels: { severity: warning }
+
+      # P1: failover 本地兜底也写失败（Kafka 和磁盘双通道都出问题）
+      - alert: SparkListenerFailoverWriteFailed
+        expr: spark_kafka_listener_failover_write_failed_total > 0
+        for: 30s
+        labels: { severity: warning }
+
+      # P2: 5 分钟没有任何成功发送（结合心跳，判断 Kafka 链路是否实质中断）
+      - alert: SparkListenerNoSuccessSend
+        expr: spark_kafka_listener_millis_since_last_success_send > 300000
+        for: 1m
+        labels: { severity: warning }
