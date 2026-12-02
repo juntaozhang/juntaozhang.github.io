@@ -1,7 +1,6 @@
 package com.spark.monitor.listener;
 
 import com.codahale.metrics.UniformReservoir;
-import com.spark.monitor.util.MetricsExtractor;
 import org.apache.spark.executor.TaskMetrics;
 import org.apache.spark.scheduler.TaskInfo;
 
@@ -17,11 +16,11 @@ import java.util.concurrent.ConcurrentHashMap;
  *
  * <p>H3 重构：</p>
  * <ul>
- *   <li>耗时分位数改用固定容量 {@link UniformReservoir}（默认 1024），
- *       内存有界、一次 snapshot 取 p50/p95/p99，不再无界 list + 全量三次排序；</li>
- *   <li>task 明细采样有上限（默认 1000，环形覆盖最早样本），事件带 truncated 标识，
- *       避免超大 stage 单条消息超过 Kafka message.max.bytes；</li>
- *   <li>聚合计数（成功/失败/Shuffle/Spill 最大值等）仍全量精确，不受采样影响。</li>
+ * <li>耗时分位数改用固定容量 {@link UniformReservoir}（默认 1024），
+ * 内存有界、一次 snapshot 取 p50/p95/p99，不再无界 list + 全量三次排序；</li>
+ * <li>task 明细采样有上限（默认 1000，环形覆盖最早样本），事件带 truncated 标识，
+ * 避免超大 stage 单条消息超过 Kafka message.max.bytes；</li>
+ * <li>聚合计数（成功/失败/Shuffle/Spill 最大值等）仍全量精确，不受采样影响。</li>
  * </ul>
  *
  * <p>线程模型：recordTaskEnd 由 Spark 事件总线单线程调用；progressSnapshot 由
@@ -78,7 +77,7 @@ class StageTaskAccumulator {
     StageTaskAccumulator(int stageId, int numTasks, int reservoirSize) {
         this.stageId = stageId;
         this.numTasks = numTasks;
-        // M1: duration 保持高精度（1024），其余 11 个 reservoir 降为 256。
+        // duration 保持高精度（1024），其余 11 个 reservoir 降为 256。
         // 分布形状（bytes/records/spill）不需要 1024 精度，降低内存上界。
         // 最坏内存: 1024+11×256 = 3840 long ≈ 30KB/stage（vs 原 12×1024=96KB）
         int rs = Math.max(1, reservoirSize);
@@ -95,10 +94,12 @@ class StageTaskAccumulator {
         this.shuffleWriteRecordsReservoir = new UniformReservoir(smallRs);
         this.inputRecordsReservoir = new UniformReservoir(smallRs);
         this.outputRecordsReservoir = new UniformReservoir(smallRs);
-            }
+    }
 
     /** 记录 task 启动时间，供运行中 task 纳入分布计算 */
-    /** L2: 键用 index:attempt，避免推测执行双 attempt 同 index 互相覆盖/误删 */
+    /**
+     * 键用 index:attempt，避免推测执行双 attempt 同 index 互相覆盖/误删
+     */
     void recordTaskStart(int taskIndex, int attemptNumber, long launchTime) {
         String key = taskIndex + ":" + attemptNumber;
         if (runningTasks.size() >= MAX_RUNNING_TRACKED) {
@@ -121,7 +122,7 @@ class StageTaskAccumulator {
         long duration = info.finishTime() - info.launchTime();
         runningTasks.remove(info.index() + ":" + info.attemptNumber());
 
-        // P7: 只用 Spark 原始类名（failureClass 由调用方保证非空），移除包装 Throwable 死参数
+        // 只用 Spark 原始类名（failureClass 由调用方保证非空），移除包装 Throwable 死参数
         String canonicalFailure = failureClass;
 
         switch (info.status()) {
@@ -145,7 +146,7 @@ class StageTaskAccumulator {
 
 
         sumDurationMs += Math.max(duration, 0L);
-        // H3: 固定容量 reservoir，update O(1)，内存不随 task 数增长
+        // 固定容量 reservoir，update O(1)，内存不随 task 数增长
         durationReservoir.update(Math.max(duration, 0L));
         if (duration > maxDurationMs) {
             maxDurationMs = duration;
@@ -199,7 +200,9 @@ class StageTaskAccumulator {
     }
 
 
-    /** 取全限定类名的 simple name，兼容 Scala 模块类（含 $ 的情况） */
+    /**
+     * 取全限定类名的 simple name，兼容 Scala 模块类（含 $ 的情况）
+     */
     private static String simpleName(String className) {
         int dot = className.lastIndexOf('.');
         String n = dot >= 0 ? className.substring(dot + 1) : className;
@@ -243,7 +246,9 @@ class StageTaskAccumulator {
         return result;
     }
 
-    /** 运行中 task 的当前已运行时长列表 */
+    /**
+     * 运行中 task 的当前已运行时长列表
+     */
     private List<Long> runningElapsedList() {
         long now = System.currentTimeMillis();
         List<Long> list = new ArrayList<>();
@@ -254,7 +259,9 @@ class StageTaskAccumulator {
         return list;
     }
 
-    /** 从 reservoir 按给定分位数取值列表（Spark UI TaskMetricDistributions 同构） */
+    /**
+     * 从 reservoir 按给定分位数取值列表（Spark UI TaskMetricDistributions 同构）
+     */
     private List<Double> quantileList(UniformReservoir res, double[] quantiles) {
         com.codahale.metrics.Snapshot snap = res.getSnapshot();
         List<Double> vals = new ArrayList<>();
@@ -333,12 +340,12 @@ class StageTaskAccumulator {
         long finished = succeeded + failed + killed;
         d.put("finishedTasks", finished);
         if (finished > 0) {
-            // L10: 用 double 计算避免整数除法丢精度，输出仍为毫秒
+            // 用 double 计算避免整数除法丢精度，输出仍为毫秒
             d.put("avgTaskDurationMs", (double) sumDurationMs / finished);
             d.put("maxTaskDurationMs", maxDurationMs == Long.MIN_VALUE ? 0 : maxDurationMs);
             d.put("minTaskDurationMs", minDurationMs == Long.MAX_VALUE ? 0 : minDurationMs);
             d.put("maxDurationTaskIndex", maxDurationTaskIndex);
-            // H3: 一次 snapshot 取分位数，O(R log R) 且 R 为固定 reservoir 容量
+            // 一次 snapshot 取分位数，O(R log R) 且 R 为固定 reservoir 容量
             com.codahale.metrics.Snapshot snap = durationReservoir.getSnapshot();
             d.put("durationP50Ms", Math.round(snap.getMedian()));
             d.put("durationP95Ms", Math.round(snap.get95thPercentile()));
@@ -346,17 +353,17 @@ class StageTaskAccumulator {
             d.put("durationReservoirSize", snap.size());
             // Spark UI TaskMetricDistributions 同构：bytes/records 分布
             d.put("shuffleReadBytesDist", quantileList(shuffleReadBytesReservoir,
-                    new double[]{0.0, 0.25, 0.5, 0.75, 1.0}));
+                    new double[]{0.5, 0.75, 0.90, 0.95, 1.0}));
             d.put("shuffleWriteBytesDist", quantileList(shuffleWriteBytesReservoir,
-                    new double[]{0.0, 0.25, 0.5, 0.75, 1.0}));
+                    new double[]{0.5, 0.75, 0.90, 0.95, 1.0}));
             d.put("inputBytesDist", quantileList(inputBytesReservoir,
-                    new double[]{0.0, 0.25, 0.5, 0.75, 1.0}));
+                    new double[]{0.5, 0.75, 0.90, 0.95, 1.0}));
             d.put("outputBytesDist", quantileList(outputBytesReservoir,
-                    new double[]{0.0, 0.25, 0.5, 0.75, 1.0}));
+                    new double[]{0.5, 0.75, 0.90, 0.95, 1.0}));
             d.put("memorySpilledDist", quantileList(memorySpilledReservoir,
-                    new double[]{0.0, 0.25, 0.5, 0.75, 1.0}));
+                    new double[]{0.5, 0.75, 0.90, 0.95, 1.0}));
             d.put("diskSpilledDist", quantileList(diskSpilledReservoir,
-                    new double[]{0.0, 0.25, 0.5, 0.75, 1.0}));
+                    new double[]{0.5, 0.75, 0.90, 0.95, 1.0}));
         }
 
         d.put("maxShuffleReadBytes", maxShuffleReadBytes);

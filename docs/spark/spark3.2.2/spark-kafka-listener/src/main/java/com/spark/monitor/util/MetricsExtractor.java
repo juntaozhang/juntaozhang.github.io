@@ -4,9 +4,7 @@ import org.apache.spark.executor.ExecutorMetrics;
 import org.apache.spark.executor.TaskMetrics;
 import org.apache.spark.scheduler.StageInfo;
 import org.apache.spark.scheduler.TaskInfo;
-import org.apache.spark.scheduler.TaskLocality;
 import scala.Option;
-import scala.Tuple2;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -18,10 +16,10 @@ import java.util.Map;
  *
  * <p>覆盖业界 Spark 监控关注的四类指标：</p>
  * <ol>
- *   <li>耗时: 反序列化/运行/GC/序列化/Shuffle 读写等待；</li>
- *   <li>资源: peakExecutionMemory、JVM 堆/非堆内存、GC、CPU 时间；</li>
- *   <li>Shuffle: 读写字节/记录、拉取 block、本地/远程、落盘；</li>
- *   <li>IO 与溢写: input/output 字节、memory/disk spill。</li>
+ * <li>耗时: 反序列化/运行/GC/序列化/Shuffle 读写等待；</li>
+ * <li>资源: peakExecutionMemory、JVM 堆/非堆内存、GC、CPU 时间；</li>
+ * <li>Shuffle: 读写字节/记录、拉取 block、本地/远程、落盘；</li>
+ * <li>IO 与溢写: input/output 字节、memory/disk spill。</li>
  * </ol>
  */
 public final class MetricsExtractor {
@@ -29,7 +27,9 @@ public final class MetricsExtractor {
     private MetricsExtractor() {
     }
 
-    /** Task 级全量指标（单 task 结束时用，也用于 stage 聚合指标复用同一套字段名） */
+    /**
+     * Task 级全量指标（单 task 结束时用，也用于 stage 聚合指标复用同一套字段名）
+     */
     public static Map<String, Object> taskMetricsMap(TaskMetrics m) {
         Map<String, Object> d = new HashMap<>(32);
         if (m == null) {
@@ -82,7 +82,9 @@ public final class MetricsExtractor {
         return d;
     }
 
-    /** TaskInfo 通用字段 */
+    /**
+     * TaskInfo 通用字段
+     */
     public static Map<String, Object> taskInfoMap(TaskInfo t) {
         Map<String, Object> d = new HashMap<>(16);
         d.put("taskId", t.taskId());
@@ -100,7 +102,9 @@ public final class MetricsExtractor {
         return d;
     }
 
-    /** StageInfo 基础字段（不含指标，指标取 {@link StageInfo#taskMetrics()} 聚合值） */
+    /**
+     * StageInfo 基础字段（不含指标，指标取 {@link StageInfo#taskMetrics()} 聚合值）
+     */
     public static Map<String, Object> stageInfoMap(StageInfo s) {
         Map<String, Object> d = new HashMap<>(16);
         d.put("stageId", s.stageId());
@@ -133,7 +137,7 @@ public final class MetricsExtractor {
      */
     public static Map<String, Object> stageAggregatedMetrics(StageInfo s) {
         Map<String, Object> d = taskMetricsMap(s.taskMetrics());
-        // M2 修复：这里取的是 stage 总 task 数（含未完成/重试），正确命名为 numTasks；
+        // 修复：这里取的是 stage 总 task 数（含未完成/重试），正确命名为 numTasks；
         d.put("numTasks", s.numTasks());
         // @Deprecated 兼容字段：语义实为总 task 数（非完成数），下游请改用 numTasks，后续大版本移除
         d.put("numCompleteTasks", s.numTasks());
@@ -187,7 +191,9 @@ public final class MetricsExtractor {
         }
     }
 
-    /** 判断 task 失败是否与 shuffle 拉取相关（下游告警可据此识别数据倾斜/节点故障） */
+    /**
+     * 判断 task 失败是否与 shuffle 拉取相关（下游告警可据此识别数据倾斜/节点故障）
+     */
     public static boolean isShuffleFailure(Throwable reason) {
         if (reason == null) {
             return false;

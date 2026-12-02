@@ -11,9 +11,9 @@ import java.util.concurrent.atomic.AtomicLong;
  * <p>设计参考业界 telemetry SDK（OpenTelemetry / Micrometer / Datadog agent）的做法：
  * 监控组件自身的运行指标集中管理，同时通过三条通道对外暴露——</p>
  * <ol>
-
- *   <li>心跳事件里的健康快照（Kafka 推送，下游做 dead-man's-switch）；</li>
- *   <li>{@code monitor_error} 异常事件（故障即时推送，限频防告警风暴）。</li>
+ *
+ * <li>心跳事件里的健康快照（Kafka 推送，下游做 dead-man's-switch）；</li>
+ * <li>{@code monitor_error} 异常事件（故障即时推送，限频防告警风暴）。</li>
  * </ol>
  * 全部字段线程安全：事件总线线程、dispatcher 线程、producer 回调线程都会写。
  */
@@ -24,16 +24,26 @@ public class ListenerHealth {
     private final AtomicLong eventsSendFailed = new AtomicLong();
     private final AtomicLong eventsDropped = new AtomicLong();
     private final AtomicLong eventsAbandonedOnShutdown = new AtomicLong();
-    /** 发送失败未被 Kafka 接收的事件数，闭合事件级对账等式 */
+    /**
+     * 发送失败未被 Kafka 接收的事件数，闭合事件级对账等式
+     */
     private final AtomicLong eventsLost = new AtomicLong();
-    /** R1: 关闭时 errorQueue 中未发出的派生 monitor_error 数（独立于业务事件等式） */
+    /**
+     * 关闭时 errorQueue 中未发出的派生 monitor_error 数（独立于业务事件等式）
+     */
     private final AtomicLong abandonedErrorEvents = new AtomicLong();
-    /** R1: dispatcher 已交给 sink 的事件数，与 enqueued/abandoned 构成严格队列对账 */
+    /**
+     * dispatcher 已交给 sink 的事件数，与 enqueued/abandoned 构成严格队列对账
+     */
     private final AtomicLong eventsDispatched = new AtomicLong();
     private final AtomicLong monitorErrorCount = new AtomicLong();
-    /** R1: 进入错误队列的 monitor_error 计数（已包含在 eventsEnqueued 内，单独便于区分） */
+    /**
+     * 进入错误队列的 monitor_error 计数（已包含在 eventsEnqueued 内，单独便于区分）
+     */
     private final AtomicLong errorEventsEnqueued = new AtomicLong();
-    /** P3: sqlStartTimes 因容量上限被淘汰的 executionId 数 */
+    /**
+     * sqlStartTimes 因容量上限被淘汰的 executionId 数
+     */
     private final AtomicLong sqlTrackingEvicted = new AtomicLong();
 
     private volatile long lastSuccessSendTime = 0L;
@@ -43,14 +53,18 @@ public class ListenerHealth {
     private volatile boolean disabled = false;
     private volatile long startTimeMs = System.currentTimeMillis();
 
-    /** monitor_error 按错误类型限频：type -> 上次发送时间 ms */
+    /**
+     * monitor_error 按错误类型限频：type -> 上次发送时间 ms
+     */
     private final Map<String, Long> lastErrorEmitTime = new ConcurrentHashMap<>();
 
     public void incEnqueued() {
         eventsEnqueued.incrementAndGet();
     }
 
-    /** R1: monitor_error 入错误队列，统一纳入 enqueued 对账口径 */
+    /**
+     * monitor_error 入错误队列，统一纳入 enqueued 对账口径
+     */
     public void incErrorEnqueued() {
         eventsEnqueued.incrementAndGet();
         errorEventsEnqueued.incrementAndGet();
@@ -98,7 +112,6 @@ public class ListenerHealth {
     }
 
 
-
     public void incEventsLost() {
         eventsLost.incrementAndGet();
     }
@@ -110,9 +123,9 @@ public class ListenerHealth {
     /**
      * 记录一次故障并判断该类型错误现在是否允许发出 monitor_error（限频）。
      *
-     * @param errorType      错误类别，如 kafka_send_failed / queue_full / shutdown_timeout
-     * @param message        错误描述
-     * @param minIntervalMs  同类错误两次上报的最小间隔
+     * @param errorType     错误类别，如 kafka_send_failed / queue_full / shutdown_timeout
+     * @param message       错误描述
+     * @param minIntervalMs 同类错误两次上报的最小间隔
      * @return true 表示允许上报；false 表示被限频抑制
      */
     public boolean recordError(String errorType, String message, long minIntervalMs) {
@@ -149,7 +162,9 @@ public class ListenerHealth {
         return lastErrorTime;
     }
 
-    /** 健康快照：用于 heartbeat 事件 payload 与 monitor_error 事件 */
+    /**
+     * 健康快照：用于 heartbeat 事件 payload 与 monitor_error 事件
+     */
     public Map<String, Object> snapshot() {
         Map<String, Object> m = new HashMap<>(16);
         m.put("eventsEnqueued", eventsEnqueued.get());
@@ -198,7 +213,6 @@ public class ListenerHealth {
     public long getEventsAbandonedOnShutdown() {
         return eventsAbandonedOnShutdown.get();
     }
-
 
 
     public long getEventsLost() {

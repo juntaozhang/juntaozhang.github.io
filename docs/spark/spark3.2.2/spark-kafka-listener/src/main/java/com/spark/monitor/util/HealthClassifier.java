@@ -9,11 +9,11 @@ import java.util.Map;
  *
  * <p>五态语义：</p>
  * <ul>
- *   <li>DISABLED        ：初始化最终失败，监控整体没起来；</li>
- *   <li>INIT_INCOMPLETE ：初始化尝试过但从未成功（重试未耗尽作业即结束）；</li>
- *   <li>DEGRADED        ：发生真实数据丢失/通道不可用（含 eventsLost，P2/N1 修复）；</li>
- *   <li>RECOVERED       ：出现过发送失败但已恢复、无数据丢失（瞬时抖动）；</li>
- *   <li>HEALTHY         ：全程无任何故障。</li>
+ * <li>DISABLED ：初始化最终失败，监控整体没起来；</li>
+ * <li>INIT_INCOMPLETE ：初始化尝试过但从未成功（重试未耗尽作业即结束）；</li>
+ * <li>DEGRADED ：发生真实数据丢失/通道不可用（含 eventsLost，P2/ 修复）；</li>
+ * <li>RECOVERED ：出现过发送失败但已恢复、无数据丢失（瞬时抖动）；</li>
+ * <li>HEALTHY ：全程无任何故障。</li>
  * </ul>
  */
 public final class HealthClassifier {
@@ -41,11 +41,11 @@ public final class HealthClassifier {
     }
 
     /**
-     * @param h              health 快照
-     * @param disabled       是否初始化最终失败被禁用
-     * @param initAttempted  是否尝试过初始化（initAttempts>0）
+     * @param h             health 快照
+     * @param disabled      是否初始化最终失败被禁用
+     * @param initAttempted 是否尝试过初始化（initAttempts>0）
      * @param initSucceeded 是否曾初始化成功
-     * @param drained        关闭时是否正常排空队列
+     * @param drained       关闭时是否正常排空队列
      */
     public static String status(Map<String, Object> h, boolean disabled,
                                 boolean initAttempted, boolean initSucceeded, boolean drained) {
@@ -55,7 +55,7 @@ public final class HealthClassifier {
         if (initAttempted && !initSucceeded) {
             return INIT_INCOMPLETE;
         }
-        // P2/N1: eventsLost 是"事件永久丢失"，必须计入 dataLoss
+        // P2/eventsLost 是"事件永久丢失"，必须计入 dataLoss
         boolean dataLoss = lng(h, "eventsDropped") > 0
                 || lng(h, "eventsAbandonedOnShutdown") > 0
                 || lng(h, "eventsLost") > 0

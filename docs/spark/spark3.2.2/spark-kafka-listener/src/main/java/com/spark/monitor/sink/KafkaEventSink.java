@@ -5,22 +5,15 @@ import com.spark.monitor.model.EventType;
 import com.spark.monitor.model.SparkMetricEvent;
 import com.spark.monitor.util.ListenerHealth;
 import com.spark.monitor.util.MonitorConf;
-import org.apache.spark.SparkConf;
 import org.apache.kafka.clients.producer.KafkaProducer;
 import org.apache.kafka.clients.producer.ProducerConfig;
 import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.common.serialization.StringSerializer;
+import org.apache.spark.SparkConf;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.io.BufferedWriter;
-import java.io.File;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.StandardOpenOption;
 import java.time.Duration;
-import java.util.Date;
-import java.util.Map;
 import java.util.Properties;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
@@ -29,12 +22,12 @@ import java.util.concurrent.atomic.AtomicLong;
  * Kafka 事件输出实现。
  *
  * <ul>
- *   <li>生产者内部已异步，常规发送经 {@link AsyncSinkDispatcher} 的 worker 线程调用；</li>
- *   <li>消息 key = appId，保证同一应用的事件有序落入同一分区；</li>
- *   <li>Kafka 不可用时不影响作业：失败计数、限频告警、计 eventsLost（sidecar 报告审计）；</li>
- *   <li>{@link #sendDirect(SparkMetricEvent)} 供关闭超时等紧急 monitor_error 直发，
- *       绕开已停止接收的队列，本身也限时，绝不无限阻塞；</li>
- *   <li>所有计数写入 {@link ListenerHealth}，同时暴露给心跳/错误事件。</li>
+ * <li>生产者内部已异步，常规发送经 {@link AsyncSinkDispatcher} 的 worker 线程调用；</li>
+ * <li>消息 key = appId，保证同一应用的事件有序落入同一分区；</li>
+ * <li>Kafka 不可用时不影响作业：失败计数、限频告警、计 eventsLost（sidecar 报告审计）；</li>
+ * <li>{@link #sendDirect(SparkMetricEvent)} 供关闭超时等紧急 monitor_error 直发，
+ * 绕开已停止接收的队列，本身也限时，绝不无限阻塞；</li>
+ * <li>所有计数写入 {@link ListenerHealth}，同时暴露给心跳/错误事件。</li>
  * </ul>
  */
 public class KafkaEventSink implements EventSink {
@@ -48,14 +41,18 @@ public class KafkaEventSink implements EventSink {
     private final ListenerHealth health;
     private final MonitorErrorHandler errorHandler;
     private volatile ErrorEventEnqueuer errorEnqueuer;
-    /** R1: 关闭后到达的异步失败回调不再计 lost，避免与 abandoned 重复计数 */
+    /**
+     * 关闭后到达的异步失败回调不再计 lost，避免与 abandoned 重复计数
+     */
     private volatile boolean closed = false;
     private final String appId;
 
 
     private final AtomicLong successCount = new AtomicLong();
     private final AtomicLong failureCount = new AtomicLong();
-    /** 第二轮 R1: kafka_send_failed 入错误队列的限频（毫秒），防止故障风暴灌爆 errorQueue */
+    /**
+     * 第二轮 kafka_send_failed 入错误队列的限频（毫秒），防止故障风暴灌爆 errorQueue
+     */
     private static final long SEND_FAILURE_MIN_INTERVAL_MS = 5_000L;
     private final java.util.concurrent.atomic.AtomicLong lastSendFailureEnqueuedMs =
             new java.util.concurrent.atomic.AtomicLong(0L);
@@ -178,7 +175,9 @@ public class KafkaEventSink implements EventSink {
         }
     }
 
-    /** 由 AsyncSinkDispatcher 创建后回注，打破 sink<->dispatcher 循环依赖 */
+    /**
+     * 由 AsyncSinkDispatcher 创建后回注，打破 sink<->dispatcher 循环依赖
+     */
     public void setErrorEnqueuer(ErrorEventEnqueuer enqueuer) {
         this.errorEnqueuer = enqueuer;
     }
@@ -193,7 +192,7 @@ public class KafkaEventSink implements EventSink {
                 log.warn("error enqueuer not ready, drop kafka_send_failed: {}", message);
                 return;
             }
-            // 第二轮 R1: 限频，Kafka 持续故障时每 5s 最多入一条错误事件，避免灌爆 errorQueue；
+            // 第二轮 限频，Kafka 持续故障时每 5s 最多入一条错误事件，避免灌爆 errorQueue；
             // 实际失败次数仍由 failureCount/eventsSendFailed 完整计数，不丢失统计
             long now = System.currentTimeMillis();
             long prev = lastSendFailureEnqueuedMs.get();
@@ -207,7 +206,7 @@ public class KafkaEventSink implements EventSink {
             err.setAppId(appId);
             err.addField("errorType", "kafka_send_failed").addField("message", message);
             errorEnqueuer.enqueueError(err);
-            // N5: 限流通过后同步更新 health 记账（纯内存非阻塞），让 monitorErrorCount/
+            // 限流通过后同步更新 health 记账（纯内存非阻塞），让 monitorErrorCount/
             // lastErrorType 反映最高频的 Kafka 故障，分类器与心跳/sidecar 不再对该故障失真
             health.recordError("kafka_send_failed", message, SEND_FAILURE_MIN_INTERVAL_MS);
         } catch (Throwable t) {
@@ -242,7 +241,9 @@ public class KafkaEventSink implements EventSink {
     }
 
 
-    /** 发送失败直接计 eventsLost（sidecar HDFS 报告负责事后审计） */
+    /**
+     * 发送失败直接计 eventsLost（sidecar HDFS 报告负责事后审计）
+     */
     private void handleSendFailure() {
         if (closed) {
             return;
@@ -251,7 +252,9 @@ public class KafkaEventSink implements EventSink {
     }
 
 
-    /** H3: 快速中止（init 重试释放用），最多等 1s，放弃在途消息 */
+    /**
+     * 快速中止（init 重试释放用），最多等 1s，放弃在途消息
+     */
     public void closeFast() {
         closed = true;
         try {

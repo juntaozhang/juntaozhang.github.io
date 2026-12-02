@@ -1,9 +1,9 @@
 package com.spark.monitor.util;
 
 import java.lang.reflect.Method;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Spark SQL 事件反射解析器。
@@ -15,7 +15,9 @@ import java.util.Map;
  */
 public final class SqlEventParser {
 
-    /** L7: 反射 Method 缓存，避免长流作业高频 SQL 事件反复 getMethod */
+    /**
+     * 反射 Method 缓存，避免长流作业高频 SQL 事件反复 getMethod
+     */
     private static final ConcurrentHashMap<String, Method> METHOD_CACHE =
             new ConcurrentHashMap<>();
 
@@ -36,7 +38,9 @@ public final class SqlEventParser {
     private SqlEventParser() {
     }
 
-    /** 返回事件类型标识；非 SQL 事件返回 null */
+    /**
+     * 返回事件类型标识；非 SQL 事件返回 null
+     */
     public static String sqlEventType(Object event) {
         if (event == null) {
             return null;
@@ -51,7 +55,9 @@ public final class SqlEventParser {
         return null;
     }
 
-    /** 反射提取 SQL 事件字段为可序列化的 Map；任何异常返回空 Map，绝不影响主流程 */
+    /**
+     * 反射提取 SQL 事件字段为可序列化的 Map；任何异常返回空 Map，绝不影响主流程
+     */
     public static Map<String, Object> parse(Object event) {
         Map<String, Object> d = new HashMap<>(8);
         try {

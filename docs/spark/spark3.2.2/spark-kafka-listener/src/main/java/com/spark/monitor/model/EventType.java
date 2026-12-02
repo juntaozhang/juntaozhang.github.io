@@ -17,7 +17,9 @@ public enum EventType {
     // ---------- Stage 级 ----------
     STAGE_START("stage_start"),
     STAGE_END("stage_end"),
-    /** stage 运行中的周期性进度/长尾快照（仅在有活跃 stage 时发） */
+    /**
+     * stage 运行中的周期性进度/长尾快照（仅在有活跃 stage 时发）
+     */
     STAGE_PROGRESS("stage_progress"),
 
     // ---------- Task 级（按 stage 聚合，避免每条 task 一个事件打爆 Kafka）----------

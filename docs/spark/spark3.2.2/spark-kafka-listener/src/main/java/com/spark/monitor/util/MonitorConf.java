@@ -8,36 +8,52 @@ import org.apache.spark.SparkConf;
  */
 public final class MonitorConf {
 
+    /**
+     * 统一日志入口，避免方法内重复 LoggerFactory.getLogger 调用
+     */
+    private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger(MonitorConf.class);
+
     public static final String PREFIX = "spark.metrics.kafka.";
 
-    /** Kafka bootstrap servers，必填 */
+    /**
+     * Kafka bootstrap servers，必填
+     */
     public static final String BOOTSTRAP_SERVERS = PREFIX + "bootstrap.servers";
 
-    /** 监控事件 topic，默认 spark-metrics-events */
+    /**
+     * 监控事件 topic，默认 spark-metrics-events
+     */
     public static final String TOPIC = PREFIX + "topic";
 
-    /** 生产者 acks，默认 1；对数据可靠性要求高可设 all */
+    /**
+     * 生产者 acks，默认 1；对数据可靠性要求高可设 all
+     */
     public static final String ACKS = PREFIX + "acks";
 
-    /** 批量发送大小（字节），默认 32KB */
+    /**
+     * 批量发送大小（字节），默认 32KB
+     */
     public static final String BATCH_SIZE = PREFIX + "batch.size";
 
-    /** 累计多少毫秒的批次后发送，默认 200ms（延迟与吞吐的平衡） */
+    /**
+     * 累计多少毫秒的批次后发送，默认 200ms（延迟与吞吐的平衡）
+     */
     public static final String LINGER_MS = PREFIX + "linger.ms";
 
-    /** 发送缓冲区内存，默认 64MB */
+    /**
+     * 发送缓冲区内存，默认 64MB
+     */
     public static final String BUFFER_MEMORY = PREFIX + "buffer.memory";
 
-    /** 压缩方式，默认 lz4（CPU 开销低、压缩比好，Kafka 生态通用） */
+    /**
+     * 压缩方式，默认 lz4（CPU 开销低、压缩比好，Kafka 生态通用）
+     */
     public static final String COMPRESSION = PREFIX + "compression.type";
 
-    /** 发送失败重试次数，默认 3 */
-    public static final String RETRIES = PREFIX + "retries";
-
     /**
-     * 采样率：每个 Stage 结束时上报 Task 指标的采样比例，[0.0,1.0]，默认 1.0 全量。
-     * Stage 级聚合指标始终全量上报，该开关只影响明细 task 列表，超大作业可调小。
+     * 发送失败重试次数，默认 3
      */
+    public static final String RETRIES = PREFIX + "retries";
 
     /**
      * Executor 心跳指标事件采样率（M3）。默认 1.0 全量；大集群可降到 0.1~0.3
@@ -48,19 +64,29 @@ public final class MonitorConf {
             PREFIX + "executor.metrics.sample.rate";
 
 
-    /** M4: 初始化失败最大重试次数（后续事件触发重试），超过才永久 disabled */
+    /**
+     * 初始化失败最大重试次数（后续事件触发重试），超过才永久 disabled
+     */
     public static final String INIT_MAX_RETRIES = PREFIX + "init.max.retries";
 
-    /** 耗时分位数 reservoir 容量（固定内存，替代无界 list + 全量排序） */
+    /**
+     * 耗时分位数 reservoir 容量（固定内存，替代无界 list + 全量排序）
+     */
     public static final String DURATION_RESERVOIR_SIZE = PREFIX + "duration.reservoir.size";
 
-    /** 是否上报 environment 事件（可能含敏感配置），默认 true */
+    /**
+     * 是否上报 environment 事件（可能含敏感配置），默认 true
+     */
     public static final String ENV_ENABLED = PREFIX + "environment.enabled";
 
-    /** 心跳间隔秒数，默认 30；&lt;=0 关闭心跳 */
+    /**
+     * 心跳间隔秒数，默认 30；&lt;=0 关闭心跳
+     */
     public static final String HEARTBEAT_INTERVAL_SEC = PREFIX + "heartbeat.interval.sec";
 
-    /** stage 运行中进度/长尾快照上报周期（秒）；<=0 关闭该实时上报 */
+    /**
+     * stage 运行中进度/长尾快照上报周期（秒）；<=0 关闭该实时上报
+     */
     public static final String STAGE_PROGRESS_INTERVAL_SEC = PREFIX + "stage.progress.interval.sec";
 
     /**
@@ -69,11 +95,9 @@ public final class MonitorConf {
      */
     public static final String TASK_DURATION_QUANTILES = PREFIX + "task.duration.quantiles";
 
-    /** 长尾判定：最慢 task 耗时 / p50 中位数 的倍数阈值 */
-
-    /** Kafka 发送失败时的兜底日志目录，留空则只打 warn 日志不落地 */
-
-    /** 异步分发队列容量（事件先入队再由独立线程发 Kafka），默认 10000，满了丢最老事件 */
+    /**
+     * 异步分发队列容量（事件先入队再由独立线程发 Kafka），默认 10000，满了丢最老事件
+     */
     public static final String QUEUE_CAPACITY = PREFIX + "queue.capacity";
 
     /**
@@ -82,10 +106,14 @@ public final class MonitorConf {
      */
     public static final String SHUTDOWN_DRAIN_TIMEOUT_SEC = PREFIX + "shutdown.drain.timeout.sec";
 
-    /** P1: sidecar 报告写 HDFS/对象存储的硬超时（秒），防止远端 FS 挂起拖死 driver 退出 */
+    /**
+     * sidecar 报告写 HDFS/对象存储的硬超时（秒），防止远端 FS 挂起拖死 driver 退出
+     */
     public static final String SIDECAR_WRITE_TIMEOUT_SEC = PREFIX + "sidecar.write.timeout.sec";
 
-    /** 同类 monitor_error 事件两次上报的最小间隔（秒），默认 30，防止 Kafka 故障时告警风暴 */
+    /**
+     * 同类 monitor_error 事件两次上报的最小间隔（秒），默认 30，防止 Kafka 故障时告警风暴
+     */
     public static final String MONITOR_ERROR_MIN_INTERVAL_SEC =
             PREFIX + "monitor.error.min.interval.sec";
 
@@ -96,7 +124,9 @@ public final class MonitorConf {
      */
     public static final String HEALTH_REPORT_DIR = PREFIX + "health.report.dir";
 
-    /** Sidecar 报告文件名后缀的前缀分组，默认空（文件名 {appId}.listener-health.json） */
+    /**
+     * Sidecar 报告文件名后缀的前缀分组，默认空（文件名 {appId}.listener-health.json）
+     */
     public static final String HEALTH_REPORT_FILENAME_PREFIX =
             PREFIX + "health.report.filename.prefix";
 
@@ -110,13 +140,15 @@ public final class MonitorConf {
         return conf.get(BOOTSTRAP_SERVERS, "localhost:29092");
     }
 
-    /** 是否显式配置了 bootstrap.servers（用于区分"有意用默认"与"漏配"） */
+    /**
+     * 是否显式配置了 bootstrap.servers（用于区分"有意用默认"与"漏配"）
+     */
     public boolean isBootstrapExplicitlyConfigured() {
         return conf.contains(BOOTSTRAP_SERVERS);
     }
 
     /**
-     * L11 校验：仅当“显式配置(contains=true)但值为空白”才判配置错误并抛出，
+     * 校验：仅当“显式配置(contains=true)但值为空白”才判配置错误并抛出，
      * 由上层 init catch 记 init_failed 并写 disabled sidecar 报告。
      * 未配置时 get(key,"") 也返回空串，必须用 contains 区分，避免误杀默认回退路径。
      */
@@ -186,7 +218,9 @@ public final class MonitorConf {
         return conf.getLong(STAGE_PROGRESS_INTERVAL_SEC, 0L);
     }
 
-    /** 返回 Spark UI 口径的分位数数组（默认 0.0,0.25,0.5,0.75,1.0） */
+    /**
+     * 返回 Spark UI 口径的分位数数组（默认 0.0,0.25,0.5,0.75,1.0）
+     */
     public double[] getTaskDurationQuantiles() {
         String raw = conf.get(TASK_DURATION_QUANTILES, "0.5,0.75,0.90,0.95,1.0");
         String[] parts = raw.split(",");
@@ -197,19 +231,16 @@ public final class MonitorConf {
                 if (v < 0.0 || v > 1.0) {
                     // 越界钳制到 [0,1]，Snapshot.getValue 只接受此范围
                     v = Math.max(0.0, Math.min(1.0, v));
-                    org.slf4j.LoggerFactory.getLogger(MonitorConf.class)
-                            .warn("Quantile value out of [0,1], clamped to {}: {}", v, p.trim());
+                    LOG.warn("Quantile value out of [0,1], clamped to {}: {}", v, p.trim());
                 }
                 parsed.add(v);
             } catch (NumberFormatException e) {
-                org.slf4j.LoggerFactory.getLogger(MonitorConf.class)
-                        .warn("Invalid quantile entry '{}' in {}, skipping", p.trim(), TASK_DURATION_QUANTILES);
+                LOG.warn("Invalid quantile entry '{}' in {}, skipping", p.trim(), TASK_DURATION_QUANTILES);
             }
         }
         if (parsed.isEmpty()) {
             // 全部非法时兜底默认值，不杀整个监控
-            org.slf4j.LoggerFactory.getLogger(MonitorConf.class)
-                    .warn("No valid quantiles in '{}', using defaults 0.5,0.75,0.90,0.95,1.0", raw);
+            LOG.warn("No valid quantiles in '{}', using defaults 0.5,0.75,0.90,0.95,1.0", raw);
             return new double[]{0.5, 0.75, 0.90, 0.95, 1.0};
         }
         double[] q = new double[parsed.size()];
@@ -220,20 +251,19 @@ public final class MonitorConf {
     }
 
 
-
     public int getQueueCapacity() {
         return (int) conf.getLong(QUEUE_CAPACITY, 10_000L);
     }
 
     public long getShutdownDrainTimeoutSec() {
-        // H1: Java Thread.join(0)=永久等待！钳制 >=1ms，0/负值立即放弃排空
-        // H4: 默认 60s→15s。driver 退出最坏预算 ≈47s：heartbeat停(5s)+drain(15s)+drain超时分支告警(≤7s)+producer close(5s)+sidecar(≤10s)
+        // Java Thread.join(0)=永久等待！钳制 >=1ms，0/负值立即放弃排空
+        // 默认 60s→15s。driver 退出最坏预算 ≈47s：heartbeat停(5s)+drain(15s)+drain超时分支告警(≤7s)+producer close(5s)+sidecar(≤10s)
         long v = conf.getLong(SHUTDOWN_DRAIN_TIMEOUT_SEC, 15L);
         return v <= 0 ? 1L : v;
     }
 
     public long getSidecarWriteTimeoutMs() {
-        // H2: 同 H1，t.join(0)=永久等待，钳制 >=1ms
+        // 同 H1，t.join(0)=永久等待，钳制 >=1ms
         long v = conf.getLong(SIDECAR_WRITE_TIMEOUT_SEC, 10L) * 1000L;
         return v <= 0 ? 1L : v;
     }
@@ -241,8 +271,6 @@ public final class MonitorConf {
     public long getMonitorErrorMinIntervalSec() {
         return conf.getLong(MONITOR_ERROR_MIN_INTERVAL_SEC, 30L);
     }
-
-
 
 
     /**
@@ -261,7 +289,9 @@ public final class MonitorConf {
         return conf.get(HEALTH_REPORT_FILENAME_PREFIX, "");
     }
 
-    /** 透传所有 spark.metrics.kafka.producer.* 到 Kafka Producer 原生参数 */
+    /**
+     * 透传所有 spark.metrics.kafka.producer.* 到 Kafka Producer 原生参数
+     */
     public String getProducerOverridesPrefix() {
         return PREFIX + "producer.";
     }

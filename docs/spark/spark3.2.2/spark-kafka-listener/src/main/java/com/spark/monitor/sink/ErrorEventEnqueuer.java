@@ -9,6 +9,8 @@ import com.spark.monitor.model.SparkMetricEvent;
  */
 public interface ErrorEventEnqueuer {
 
-    /** 非阻塞入队一个 monitor_error 事件；队列满则计数丢弃，不阻塞、不抛异常 */
+    /**
+     * 非阻塞入队一个 monitor_error 事件；队列满则计数丢弃，不阻塞、不抛异常
+     */
     void enqueueError(SparkMetricEvent event);
 }

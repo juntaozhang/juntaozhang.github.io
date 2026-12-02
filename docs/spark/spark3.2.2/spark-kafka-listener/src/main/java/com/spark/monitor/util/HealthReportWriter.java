@@ -42,7 +42,7 @@ public final class HealthReportWriter {
     }
 
     /**
-     * M5: 支持传入 Spark 的 Hadoop 配置，使 hdfs:// HA/Kerberos、s3a endpoint/AKSK 等
+     * 支持传入 Spark 的 Hadoop 配置，使 hdfs:// HA/Kerberos、s3a endpoint/AKSK 等
      * spark.hadoop.* 下发项对 sidecar 写入同样生效。hadoopConf 为 null 时用裸配置。
      */
     public static String writeReport(String baseDir, String fileName, Map<String, Object> report,
@@ -103,7 +103,9 @@ public final class HealthReportWriter {
         }
     }
 
-    /** 拷贝一份外部配置，避免污染调用方的 Configuration 单例 */
+    /**
+     * 拷贝一份外部配置，避免污染调用方的 Configuration 单例
+     */
     private static Configuration mergeConfiguration(Configuration external) {
         Configuration copy = new Configuration();
         for (Map.Entry<String, String> e : external) {
@@ -112,7 +114,9 @@ public final class HealthReportWriter {
         return copy;
     }
 
-    /** 测试可见：文件名清洗（生产内部调用同名私有语义） */
+    /**
+     * 测试可见：文件名清洗（生产内部调用同名私有语义）
+     */
     public static String sanitizeFileNamePublic(String name) {
         return sanitizeFileName(name);
     }

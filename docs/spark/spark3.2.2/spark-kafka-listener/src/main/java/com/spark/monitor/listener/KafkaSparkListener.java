@@ -3,23 +3,24 @@ package com.spark.monitor.listener;
 import com.spark.monitor.model.EventType;
 import com.spark.monitor.model.SparkMetricEvent;
 import com.spark.monitor.sink.AsyncSinkDispatcher;
+import com.spark.monitor.sink.ErrorEventEnqueuer;
 import com.spark.monitor.sink.EventSink;
 import com.spark.monitor.sink.KafkaEventSink;
-import com.spark.monitor.sink.ErrorEventEnqueuer;
 import com.spark.monitor.sink.MonitorErrorHandler;
+import com.spark.monitor.util.HealthClassifier;
 import com.spark.monitor.util.HealthReportWriter;
 import com.spark.monitor.util.ListenerHealth;
-import com.spark.monitor.util.HealthClassifier;
 import com.spark.monitor.util.MetricsExtractor;
 import com.spark.monitor.util.MonitorConf;
 import com.spark.monitor.util.SqlEventParser;
 import org.apache.hadoop.conf.Configuration;
+import org.apache.spark.ExceptionFailure;
 import org.apache.spark.SparkConf;
 import org.apache.spark.SparkEnv;
 import org.apache.spark.TaskEndReason;
-import org.apache.spark.ExceptionFailure;
 import org.apache.spark.executor.ExecutorMetrics;
 import org.apache.spark.executor.TaskMetrics;
+import org.apache.spark.scheduler.JobFailed;
 import org.apache.spark.scheduler.SparkListener;
 import org.apache.spark.scheduler.SparkListenerApplicationEnd;
 import org.apache.spark.scheduler.SparkListenerApplicationStart;
@@ -27,27 +28,25 @@ import org.apache.spark.scheduler.SparkListenerBlockManagerAdded;
 import org.apache.spark.scheduler.SparkListenerBlockManagerRemoved;
 import org.apache.spark.scheduler.SparkListenerEnvironmentUpdate;
 import org.apache.spark.scheduler.SparkListenerEvent;
-import org.apache.spark.scheduler.SparkListenerExecutorExcluded;
-import org.apache.spark.scheduler.SparkListenerExecutorUnexcluded;
-import org.apache.spark.scheduler.SparkListenerNodeExcluded;
-import org.apache.spark.scheduler.SparkListenerNodeUnexcluded;
-import org.apache.spark.scheduler.SparkListenerUnpersistRDD;
 import org.apache.spark.scheduler.SparkListenerExecutorAdded;
+import org.apache.spark.scheduler.SparkListenerExecutorExcluded;
 import org.apache.spark.scheduler.SparkListenerExecutorMetricsUpdate;
 import org.apache.spark.scheduler.SparkListenerExecutorRemoved;
+import org.apache.spark.scheduler.SparkListenerExecutorUnexcluded;
 import org.apache.spark.scheduler.SparkListenerJobEnd;
 import org.apache.spark.scheduler.SparkListenerJobStart;
+import org.apache.spark.scheduler.SparkListenerNodeExcluded;
+import org.apache.spark.scheduler.SparkListenerNodeUnexcluded;
 import org.apache.spark.scheduler.SparkListenerStageCompleted;
 import org.apache.spark.scheduler.SparkListenerStageSubmitted;
 import org.apache.spark.scheduler.SparkListenerTaskEnd;
 import org.apache.spark.scheduler.SparkListenerTaskStart;
-import org.apache.spark.scheduler.JobFailed;
+import org.apache.spark.scheduler.SparkListenerUnpersistRDD;
 import org.apache.spark.scheduler.TaskInfo;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import scala.Tuple2;
 
-import java.io.File;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -64,12 +63,12 @@ import java.util.concurrent.atomic.AtomicLong;
  *
  * <p>通过 {@code spark.extraListeners} 注册后，对任意 Spark 作业零侵入生效，覆盖：</p>
  * <ul>
- *   <li>应用 / Job / Stage / Task 的开始与结束事件；</li>
- *   <li>每个 Stage 的 Task 运行统计：成功失败、p50/p95/p99、长尾与倾斜分区；</li>
- *   <li>资源开销：peakExecutionMemory、spill、JVM 堆/非堆、GC、CPU；</li>
- *   <li>Shuffle 读写全量指标（字节、记录、block、fetch wait、落盘）；</li>
- *   <li>Executor 增减与心跳级资源指标、BlockManager 存储资源；</li>
- *   <li>环境信息（脱敏后的 Spark 属性）与周期性心跳保活。</li>
+ * <li>应用 / Job / Stage / Task 的开始与结束事件；</li>
+ * <li>每个 Stage 的 Task 运行统计：成功失败、p50/p95/p99、长尾与倾斜分区；</li>
+ * <li>资源开销：peakExecutionMemory、spill、JVM 堆/非堆、GC、CPU；</li>
+ * <li>Shuffle 读写全量指标（字节、记录、block、fetch wait、落盘）；</li>
+ * <li>Executor 增减与心跳级资源指标、BlockManager 存储资源；</li>
+ * <li>环境信息（脱敏后的 Spark 属性）与周期性心跳保活。</li>
  * </ul>
  *
  * <p>所有事件以 JSON 异步写入 Kafka；监控链路任何异常都被隔离，不影响业务作业。</p>
@@ -103,7 +102,7 @@ public class KafkaSparkListener extends SparkListener implements MonitorErrorHan
 
     /** stageId -> 该 stage 的 task 实时累加器 */
     /**
-     * L8: 防御性上限，正常路径 stage 完成即 remove，上限只兜底事件缺失导致的无界增长
+     * 防御性上限，正常路径 stage 完成即 remove，上限只兜底事件缺失导致的无界增长
      */
     private static final int MAX_TRACKED_STAGES = 2_000;
     private static final int MAX_TRACKED_SQL = 10_000;
@@ -137,15 +136,15 @@ public class KafkaSparkListener extends SparkListener implements MonitorErrorHan
     private volatile long shutdownAbandoned = 0L;
     private volatile long initTimeMs = 0L;
     /**
-     * L6: 缓存 reservoir 容量，避免 getOrCreateAccumulator 每次解析 SparkConf
+     * 缓存 reservoir 容量，避免 getOrCreateAccumulator 每次解析 SparkConf
      */
     private volatile int cachedReservoirSize = 1024;
     /**
-     * M4: 初始化重试状态（仅事件总线单线程访问，volatile 保证可见性）
+     * 初始化重试状态（仅事件总线单线程访问，volatile 保证可见性）
      */
     private volatile int initAttempts = 0;
     /**
-     * R6: 初始化是否曾成功（sink 建立），用于区分 INIT_INCOMPLETE 与 DEGRADED
+     * 初始化是否曾成功（sink 建立），用于区分 INIT_INCOMPLETE 与 DEGRADED
      */
     private volatile boolean initSucceeded = false;
     private volatile long lastInitAttemptMs = 0L;
@@ -158,7 +157,7 @@ public class KafkaSparkListener extends SparkListener implements MonitorErrorHan
             new java.util.concurrent.atomic.AtomicBoolean(false);
     private volatile String sidecarReportPath = null;
     /**
-     * M3: executor 心跳指标采样观测计数（入 sidecar 报告，供评估采样是否过激）
+     * executor 心跳指标采样观测计数（入 sidecar 报告，供评估采样是否过激）
      */
     private final java.util.concurrent.atomic.AtomicLong executorMetricsSeen =
             new java.util.concurrent.atomic.AtomicLong();
@@ -205,7 +204,7 @@ public class KafkaSparkListener extends SparkListener implements MonitorErrorHan
             // 极早期事件，等下一个事件再初始化
             return;
         }
-        // M4: 退避——距上次失败不足 backoffMs 则跳过本次事件触发的重试（由后续事件再试）
+        // 退避——距上次失败不足 backoffMs 则跳过本次事件触发的重试（由后续事件再试）
         if (initAttempts > 0 && lastInitAttemptMs > 0) {
             long backoffMs = Math.min(30_000L, 1_000L * (1L << Math.min(initAttempts, 5)));
             if (System.currentTimeMillis() - lastInitAttemptMs < backoffMs) {
@@ -226,7 +225,7 @@ public class KafkaSparkListener extends SparkListener implements MonitorErrorHan
         this.appName = conf.get("spark.app.name", "unknown");
 
         try {
-            // L11: 显式配空直接 fail（抛异常走本 catch → init_failed + sidecar 留痕）；
+            // 显式配空直接 fail（抛异常走本 catch → init_failed + sidecar 留痕）；
             // 未配置用默认值时强 WARN。必须在 try 内，否则异常会逃逸到 Spark 事件队列
             this.monitorConf.validateBootstrap();
             if (!this.monitorConf.isBootstrapExplicitlyConfigured()) {
@@ -253,7 +252,7 @@ public class KafkaSparkListener extends SparkListener implements MonitorErrorHan
                     HEALTH_LOG_PREFIX, appId, monitorConf.getBootstrapServers(),
                     monitorConf.getTopic(), HealthReportWriter.LISTENER_VERSION);
         } catch (Throwable t) {
-            // 监控初始化失败绝不允许拖垮作业。M4: 有限重试，不立即永久 disabled
+            // 监控初始化失败绝不允许拖垮作业。有限重试，不立即永久 disabled
             int maxRetries = monitorConf != null ? monitorConf.getInitMaxRetries() : 3;
             // 确定性配置错误（参数非法）重试无意义，直接判定失败；网络/连接类异常才走有限重试
             boolean nonRetryable = t instanceof IllegalArgumentException;
@@ -265,7 +264,7 @@ public class KafkaSparkListener extends SparkListener implements MonitorErrorHan
                 log.warn("{} action=init_retry appId={} attempt={}/{} err={}: {} (job unaffected)",
                         HEALTH_LOG_PREFIX, appId, initAttempts, maxRetries,
                         t.getClass().getSimpleName(), t.getMessage());
-                // R2: 释放本次失败已构造的 producer/dispatcher 线程，避免重试累积资源泄漏
+                // 释放本次失败已构造的 producer/dispatcher 线程，避免重试累积资源泄漏
                 releaseInitResources();
                 return;
             }
@@ -297,7 +296,7 @@ public class KafkaSparkListener extends SparkListener implements MonitorErrorHan
 
     /** 在独立守护线程执行任务并限时，超时放弃；任何异常只记日志，绝不影响关闭流程 */
     /**
-     * P1: 带返回值的限时执行，用于 sidecar 写 HDFS/对象存储等可能无界阻塞的调用
+     * 带返回值的限时执行，用于 sidecar 写 HDFS/对象存储等可能无界阻塞的调用
      */
     private <T> T callWithTimeout(String name, long timeoutMs, java.util.concurrent.Callable<T> task) {
         java.util.concurrent.atomic.AtomicReference<T> result =
@@ -340,7 +339,7 @@ public class KafkaSparkListener extends SparkListener implements MonitorErrorHan
     }
 
     /**
-     * R2: 初始化失败/重试前释放已构造的 sink 资源。
+     * 初始化失败/重试前释放已构造的 sink 资源。
      * KafkaEventSink.close() 限时关闭 producer（最多 5s），dispatcher.close() 停 worker 线程；
      * 任何异常都吞掉，保证不影响重试与作业本身。
      */
@@ -349,7 +348,7 @@ public class KafkaSparkListener extends SparkListener implements MonitorErrorHan
             if (sink != null) {
                 // 用极短超时，仅停 worker，不做完整 drain（本次初始化本就失败）
                 if (sink instanceof AsyncSinkDispatcher) {
-                    // R2: 快速中止，不能用 close(0)（Thread.join(0) 会永久等待）
+                    // 快速中止，不能用 close(0)（Thread.join(0) 会永久等待）
                     ((AsyncSinkDispatcher) sink).abort();
                 } else {
                     sink.close();
@@ -375,7 +374,7 @@ public class KafkaSparkListener extends SparkListener implements MonitorErrorHan
     // ------------------------------------------------------------------
     @Override
     public void onMonitorError(String errorType, String message, Map<String, Object> extra) {
-        // H2 修复：运行期（事件总线/dispatcher 线程）只做限频 + 非阻塞入错误队列，
+        // 修复：运行期（事件总线/dispatcher 线程）只做限频 + 非阻塞入错误队列，
         // 不做任何同步 Kafka/磁盘 IO，避免反向压垮 Spark ListenerBus
         try {
             long minIntervalMs = monitorConf != null
@@ -481,7 +480,7 @@ public class KafkaSparkListener extends SparkListener implements MonitorErrorHan
     }
 
     /**
-     * P4: 回调统一兜底模板。Spark 的 NonFatal 只捕获 Exception，但 Error
+     * 回调统一兜底模板。Spark 的 NonFatal 只捕获 Exception，但 Error
      * （LinkageError/StackOverflowError 等）若从 listener 逃逸，会被
      * AsyncEventQueue 的 tryOrStopSparkContext 捕获后 stop 整个 SparkContext
      * = 杀掉用户 job。safeRun 用 catch(Throwable) 把 Error 也拦下。
@@ -618,7 +617,7 @@ public class KafkaSparkListener extends SparkListener implements MonitorErrorHan
     }
 
     /**
-     * R4: 统一的 accumulator 获取/创建入口，两处调用共用 MAX_TRACKED_STAGES 容量保护，
+     * 统一的 accumulator 获取/创建入口，两处调用共用 MAX_TRACKED_STAGES 容量保护，
      * 防止 stageCompleted 缺失等异常路径下 stageAccumulators 无界增长。
      * 达到上限时返回 null，调用方应跳过本次统计。
      */
@@ -799,7 +798,7 @@ public class KafkaSparkListener extends SparkListener implements MonitorErrorHan
             if (updates == null || updates.isEmpty()) {
                 return;
             }
-            // M3: 按配置概率采样 executor×stage 心跳条目，控制大集群事件量；
+            // 按配置概率采样 executor×stage 心跳条目，控制大集群事件量；
             // rate>=1 全量，rate<=0 全关。每个条目独立采样
             final double rate = monitorConf != null
                     ? monitorConf.getExecutorMetricsSampleRate() : 1.0;
@@ -962,7 +961,7 @@ public class KafkaSparkListener extends SparkListener implements MonitorErrorHan
                 if ("sql_execution_start".equals(sqlType)) {
                     Object id = fields.get("executionId");
                     if (id instanceof Long) {
-                        // P3: 容量守卫，防止 SQL end 缺失/长流作业下 sqlStartTimes 无界增长
+                        // 容量守卫，防止 SQL end 缺失/长流作业下 sqlStartTimes 无界增长
                         if (sqlStartTimes.size() >= MAX_TRACKED_SQL && !sqlStartTimes.containsKey(id)) {
                             Long oldest = sqlStartTimes.keySet().stream()
                                     .min(Long::compareTo).orElse(null);
@@ -1126,7 +1125,7 @@ public class KafkaSparkListener extends SparkListener implements MonitorErrorHan
         }
 
         // 4) 方案 A: 写 sidecar 健康报告到 event log 同目录（本地/HDFS，原子写，失败不影响作业）
-        // P1: sidecar 写 HDFS/对象存储可能无界阻塞，整体包硬超时（默认10s），超时放弃不挂 driver
+        // sidecar 写 HDFS/对象存储可能无界阻塞，整体包硬超时（默认10s），超时放弃不挂 driver
         String reportPath = callWithTimeout("sidecar-write",
                 monitorConf != null ? monitorConf.getSidecarWriteTimeoutMs() : 10_000L,
                 this::writeSidecarReport);
@@ -1143,7 +1142,7 @@ public class KafkaSparkListener extends SparkListener implements MonitorErrorHan
      * 目录优先取 spark.metrics.kafka.health.report.dir，否则回退 spark.eventLog.dir。
      */
     /**
-     * M5: 从 SparkConf 构造 Hadoop 配置，透传 spark.hadoop.* 下发项
+     * 从 SparkConf 构造 Hadoop 配置，透传 spark.hadoop.* 下发项
      * （NameNode HA、Kerberos、s3a endpoint/AKSK 等），使 sidecar 写入与 event log 同配置。
      */
     private Configuration buildHadoopConf(SparkConf conf) {
