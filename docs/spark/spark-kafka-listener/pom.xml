@@ -1,0 +1,205 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+
+  <groupId>com.spark.monitor</groupId>
+  <artifactId>spark-kafka-listener</artifactId>
+  <version>1.0.1</version>
+  <packaging>jar</packaging>
+  <name>spark-kafka-listener</name>
+  <description>
+    通用 Spark Listener: 监听 Job/Stage/Task/Executor 全生命周期、Shuffle 与资源开销。
+    Spark 2.2.x / 3.x 共用一份代码，构建期按 profile 适配版本 API（见 src/main/java-spark2|java-spark3）
+  </description>
+
+  <!-- 默认 = spark3（亦为 activeByDefault profile）；构建 2.2.2 用 mvn -Pspark2 -->
+  <properties>
+    <maven.compiler.source>1.8</maven.compiler.source>
+    <maven.compiler.target>1.8</maven.compiler.target>
+    <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+    <spark.tag>spark3</spark.tag>
+    <spark.version>3.2.2</spark.version>
+    <scala.binary.version>2.12</scala.binary.version>
+    <jackson.version>2.13.4</jackson.version>
+    <slf4j.version>1.7.36</slf4j.version>
+    <!-- zstd-jni：spark3 平台自带（provided 不打包）；spark2 平台没有（compile 打进 uber jar） -->
+    <zstd.scope>provided</zstd.scope>
+    <compat.source.dir>src/main/java-spark3</compat.source.dir>
+    <compat.test.dir>src/test/java-spark3</compat.test.dir>
+    <kafka.version>3.7.2</kafka.version>
+  </properties>
+
+  <profiles>
+    <profile>
+      <!-- Spark 3.2.x / Scala 2.12（默认） -->
+      <id>spark3</id>
+      <activation>
+        <activeByDefault>true</activeByDefault>
+      </activation>
+    </profile>
+    <profile>
+      <!-- Spark 2.2.x / Scala 2.11 -->
+      <id>spark2</id>
+      <properties>
+        <spark.tag>spark2</spark.tag>
+        <spark.version>2.2.2</spark.version>
+        <scala.binary.version>2.11</scala.binary.version>
+        <jackson.version>2.6.5</jackson.version>
+        <slf4j.version>1.7.16</slf4j.version>
+        <zstd.scope>compile</zstd.scope>
+        <compat.source.dir>src/main/java-spark2</compat.source.dir>
+        <compat.test.dir>src/test/java-spark2</compat.test.dir>
+      </properties>
+    </profile>
+  </profiles>
+
+  <dependencies>
+    <!-- Spark 运行时由集群提供, provided 不打进最终 jar -->
+    <dependency>
+      <groupId>org.apache.spark</groupId>
+      <artifactId>spark-core_${scala.binary.version}</artifactId>
+      <version>${spark.version}</version>
+      <scope>provided</scope>
+    </dependency>
+
+    <!-- Kafka 客户端: 打进 uber jar 并 relocate, 避免与业务依赖冲突。
+         zstd-jni 从传递依赖中剔除、改为显式声明（scope 由 profile 决定）：
+         Spark 2.2.2 自带 snappy/lz4 但无 zstd-jni（2.4+ 才引入），故 spark2 需打包 zstd-jni -->
+    <dependency>
+      <groupId>org.apache.kafka</groupId>
+      <artifactId>kafka-clients</artifactId>
+      <version>${kafka.version}</version>
+      <exclusions>
+        <exclusion>
+          <groupId>com.github.luben</groupId>
+          <artifactId>zstd-jni</artifactId>
+        </exclusion>
+      </exclusions>
+    </dependency>
+
+    <dependency>
+      <groupId>com.github.luben</groupId>
+      <artifactId>zstd-jni</artifactId>
+      <version>1.5.5-11</version>
+      <scope>${zstd.scope}</scope>
+    </dependency>
+
+    <!-- Jackson 与目标 Spark 自带版本对齐, 运行时用集群的 -->
+    <dependency>
+      <groupId>com.fasterxml.jackson.core</groupId>
+      <artifactId>jackson-databind</artifactId>
+      <version>${jackson.version}</version>
+      <scope>provided</scope>
+    </dependency>
+
+    <dependency>
+      <groupId>org.slf4j</groupId>
+      <artifactId>slf4j-api</artifactId>
+      <version>${slf4j.version}</version>
+      <scope>provided</scope>
+    </dependency>
+
+    <!-- 单元测试（provided 依赖在 test scope 自动可用） -->
+    <dependency>
+      <groupId>junit</groupId>
+      <artifactId>junit</artifactId>
+      <version>4.13.2</version>
+      <scope>test</scope>
+    </dependency>
+  </dependencies>
+
+  <build>
+    <finalName>spark-kafka-listener-${project.version}-${spark.tag}</finalName>
+    <plugins>
+      <!-- 版本适配源码集按 profile 注入 -->
+      <plugin>
+        <groupId>org.codehaus.mojo</groupId>
+        <artifactId>build-helper-maven-plugin</artifactId>
+        <version>3.4.0</version>
+        <executions>
+          <execution>
+            <id>add-compat-source</id>
+            <phase>generate-sources</phase>
+            <goals>
+              <goal>add-source</goal>
+            </goals>
+            <configuration>
+              <sources>
+                <source>${compat.source.dir}</source>
+              </sources>
+            </configuration>
+          </execution>
+          <execution>
+            <id>add-compat-test-source</id>
+            <phase>generate-test-sources</phase>
+            <goals>
+              <goal>add-test-source</goal>
+            </goals>
+            <configuration>
+              <sources>
+                <source>${compat.test.dir}</source>
+              </sources>
+            </configuration>
+          </execution>
+        </executions>
+      </plugin>
+
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-compiler-plugin</artifactId>
+        <version>3.11.0</version>
+      </plugin>
+
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-shade-plugin</artifactId>
+        <version>3.5.1</version>
+        <executions>
+          <execution>
+            <phase>package</phase>
+            <goals>
+              <goal>shade</goal>
+            </goals>
+            <configuration>
+              <createDependencyReducedPom>false</createDependencyReducedPom>
+              <artifactSet>
+                <excludes>
+                  <!-- 这些由 Spark 运行环境提供 -->
+                  <exclude>org.slf4j:*</exclude>
+                  <exclude>com.fasterxml.jackson.core:*</exclude>
+                  <exclude>com.fasterxml.jackson.module:*</exclude>
+                  <!-- 压缩库优先用 Spark classpath 提供的（snappy-java/lz4），
+                       不打进 uber jar，避免 native 库版本冲突；relocate 反而会破坏 JNI 加载。
+                       zstd-jni 不在此列：由上面的依赖 scope 控制（spark2=compile 打包 /
+                       spark3=provided 用平台自带），规避 Spark 2.2.2 无 zstd-jni 的缺类问题 -->
+                  <exclude>org.xerial.snappy:*</exclude>
+                  <exclude>net.jpountz.thirdparty:*</exclude>
+                  <exclude>org.lz4:*</exclude>
+                </excludes>
+              </artifactSet>
+              <relocations>
+                <!-- relocate kafka 客户端, 防止与作业自带的 kafka 版本冲突 -->
+                <relocation>
+                  <pattern>org.apache.kafka</pattern>
+                  <shadedPattern>com.spark.monitor.shaded.kafka</shadedPattern>
+                </relocation>
+              </relocations>
+              <filters>
+                <filter>
+                  <artifact>*:*</artifact>
+                  <excludes>
+                    <exclude>META-INF/*.SF</exclude>
+                    <exclude>META-INF/*.DSA</exclude>
+                    <exclude>META-INF/*.RSA</exclude>
+                  </excludes>
+                </filter>
+              </filters>
+            </configuration>
+          </execution>
+        </executions>
+      </plugin>
+    </plugins>
+  </build>
+</project>
