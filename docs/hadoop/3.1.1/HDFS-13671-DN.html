@@ -1,0 +1,412 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>HDFS DataNode 读长尾故障分析与修复汇报</title>
+<style>
+  :root{
+    --bg:#0f172a; --panel:#16223b; --panel2:#1b2a49; --line:#2b3d63;
+    --txt:#e6edf7; --sub:#9fb3d1; --red:#ff6b6b; --green:#3ddc97;
+    --amber:#ffc857; --blue:#5aa9ff;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--txt);
+    font-family:-apple-system,"Segoe UI","Microsoft YaHei",sans-serif;line-height:1.6}
+  .wrap{max-width:1080px;margin:0 auto;padding:32px 24px 64px}
+  h1{font-size:28px;margin:0 0 6px}
+  h2{font-size:20px;margin:38px 0 14px;padding-left:12px;border-left:4px solid var(--blue)}
+  h3{font-size:15px;margin:18px 0 8px;color:var(--sub)}
+  .lead{color:var(--sub);font-size:14px;margin-bottom:24px}
+  .cards{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin:20px 0}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px}
+  .card .k{font-size:12px;color:var(--sub)}
+  .card .v{font-size:22px;font-weight:700;margin-top:6px}
+  .card .u{font-size:12px;color:var(--sub);margin-top:2px}
+  .c-red .v{color:var(--red)} .c-green .v{color:var(--green)}
+  .c-amber .v{color:var(--amber)} .c-blue .v{color:var(--blue)}
+  .panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;
+    padding:20px;margin:14px 0}
+  .row{display:flex;gap:18px;flex-wrap:wrap;align-items:center}
+  .row>*{flex:1;min-width:320px}
+  .tag{display:inline-block;font-size:11px;padding:2px 9px;border-radius:20px;
+    font-weight:600;margin-right:6px}
+  .t-fact{background:rgba(61,220,151,.15);color:var(--green);border:1px solid rgba(61,220,151,.4)}
+  .t-infer{background:rgba(255,200,87,.15);color:var(--amber);border:1px solid rgba(255,200,87,.4)}
+  .t-fix{background:rgba(90,169,255,.15);color:var(--blue);border:1px solid rgba(90,169,255,.4)}
+  .t-na{background:rgba(159,179,209,.15);color:var(--sub);border:1px solid rgba(159,179,209,.4)}
+  table{width:100%;border-collapse:collapse;font-size:13px}
+  th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--line)}
+  th{color:var(--sub);font-weight:600}
+  .note{font-size:13px;color:var(--sub)}
+  .step{display:flex;gap:14px;align-items:flex-start;margin:14px 0}
+  .step .n{flex:none;width:28px;height:28px;border-radius:50%;background:var(--panel2);
+    border:1px solid var(--line);display:flex;align-items:center;justify-content:center;
+    font-size:13px;font-weight:700;color:var(--blue)}
+  .big{font-size:15px}
+  .foot{margin-top:40px;font-size:12px;color:var(--sub);border-top:1px solid var(--line);padding-top:16px}
+  svg{display:block;max-width:100%;height:auto;margin:8px auto}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <h1>HDFS DataNode 读长尾故障分析与修复</h1>
+  <div class="lead">
+    故障对象：Spark app application_************_******* · Stage 2 task 148 ·
+    数据节点 dn-xxx（10.x.x.x）· Hadoop 3.1.1<br>
+    修复提交：内部提交（已脱敏） — HDFS-13671 的 DataNode 侧适配
+  </div>
+
+  <div class="cards">
+    <div class="card c-red"><div class="k">task 卡住时长</div><div class="v">56 分钟</div><div class="u">端到端实测</div></div>
+    <div class="card c-red"><div class="k">BLOCKED 读线程峰值</div><div class="v">816</div><div class="u">jstack 17:30→17:36</div></div>
+    <div class="card c-amber"><div class="k">读延迟 · 退化态</div><div class="v">6640 ms</div><div class="u">重启前实测</div></div>
+    <div class="card c-green"><div class="k">读延迟 · 重建态</div><div class="v">31 ms</div><div class="u">重启后实测，差 214 倍</div></div>
+  </div>
+
+  <h2>一、FoldedTreeSet 到底是什么结构</h2>
+  <div class="panel">
+    <div class="big"><b>一棵红黑树</b>，把 64 个元素折叠进同一个树节点里省内存。 </div>
+    <svg viewBox="0 0 960 340" xmlns="http://www.w3.org/2000/svg">
+      <!-- 左：红黑树 -->
+      <text x="250" y="26" text-anchor="middle" font-size="14" fill="#5aa9ff">一棵红黑树</text>
+      <g stroke="#5aa9ff" stroke-width="2" fill="none">
+        <line x1="250" y1="60" x2="150" y2="120"/><line x1="250" y1="60" x2="350" y2="120"/>
+        <line x1="150" y1="120" x2="100" y2="185"/><line x1="150" y1="120" x2="200" y2="185"/>
+        <line x1="350" y1="120" x2="300" y2="185"/><line x1="350" y1="120" x2="400" y2="185"/>
+      </g>
+      <g fill="#16283a" stroke="#5aa9ff" stroke-width="2">
+        <circle cx="250" cy="60" r="18"/><circle cx="150" cy="120" r="18"/><circle cx="350" cy="120" r="18"/>
+        <circle cx="100" cy="185" r="18"/><circle cx="200" cy="185" r="18"/>
+        <circle cx="300" cy="185" r="18"/><circle cx="400" cy="185" r="18"/>
+      </g>
+      <text x="250" y="245" text-anchor="middle" font-size="11" fill="#9fb3d1">每个圆圈 = 一个树节点</text>
+      <text x="250" y="268" text-anchor="middle" font-size="11" fill="#9fb3d1">带 red/black 颜色，有 parent / left / right</text>
+
+      <!-- 箭头 -->
+      <path d="M270 60 C420 60 480 90 560 110" stroke="#ffc857" stroke-width="2" fill="none" stroke-dasharray="6 4"/>
+      <text x="430" y="72" font-size="11" fill="#ffc857">放大其中一个节点</text>
+
+      <!-- 右：节点内部 64 槽 -->
+      <text x="760" y="26" text-anchor="middle" font-size="14" fill="#ffc857">节点内部：64 个槽位的有序数组</text>
+      <rect x="600" y="45" width="320" height="150" rx="8" fill="#1b2a49" stroke="#ffc857"/>
+      <g fill="#16283a" stroke="#5aa9ff">
+        <!-- 两行，每行 8 格示意，实际 64 -->
+        <rect x="612" y="60" width="34" height="26" rx="3"/><rect x="650" y="60" width="34" height="26" rx="3"/>
+        <rect x="688" y="60" width="34" height="26" rx="3"/><rect x="726" y="60" width="34" height="26" rx="3"/>
+        <rect x="764" y="60" width="34" height="26" rx="3"/><rect x="802" y="60" width="34" height="26" rx="3"/>
+        <rect x="840" y="60" width="34" height="26" rx="3"/><rect x="878" y="60" width="34" height="26" rx="3"/>
+        <rect x="612" y="94" width="34" height="26" rx="3"/><rect x="650" y="94" width="34" height="26" rx="3"/>
+        <rect x="688" y="94" width="34" height="26" rx="3"/><rect x="726" y="94" width="34" height="26" rx="3"/>
+        <rect x="764" y="94" width="34" height="26" rx="3"/><rect x="802" y="94" width="34" height="26" rx="3"/>
+        <rect x="840" y="94" width="34" height="26" rx="3"/><rect x="878" y="94" width="34" height="26" rx="3"/>
+      </g>
+      <text x="770" y="146" text-anchor="middle" font-size="12" fill="#e6edf7">… 共 64 格（NODE_SIZE = 64）</text>
+      <text x="770" y="170" text-anchor="middle" font-size="11" fill="#9fb3d1">leftIndex ── 窗口 ── rightIndex</text>
+      <text x="760" y="218" text-anchor="middle" font-size="12" fill="#ffc857">查找 = 先走树定位节点，再在节点内二分</text>
+      <text x="760" y="244" text-anchor="middle" font-size="11" fill="#9fb3d1">这样 1 个树节点装 64 个元素，省对象开销</text>
+      <text x="760" y="272" text-anchor="middle" font-size="11" fill="#9fb3d1">源码：FoldedTreeSet.java 第 58 / 71 / 414 行</text>
+
+      <rect x="80" y="295" width="800" height="34" rx="8" fill="#2b2540" stroke="#ff6b6b"/>
+      <text x="480" y="317" text-anchor="middle" font-size="13" fill="#ff6b6b">关键：默认每个树节点 64 个槽位 —— 不是"分桶 + 每桶一棵红黑树"</text>
+    </svg>
+  </div>
+
+  <h2>二、锁等待：一个持锁线程卡住，816 个读线程排队</h2>
+  <div class="panel">
+    <svg viewBox="0 0 960 260" xmlns="http://www.w3.org/2000/svg">
+      <rect x="350" y="20" width="260" height="60" rx="10" fill="#1b2a49" stroke="#5aa9ff"/>
+      <text x="480" y="45" text-anchor="middle" font-size="13" fill="#e6edf7">FsDatasetImpl.this monitor</text>
+      <text x="480" y="65" text-anchor="middle" font-size="11" fill="#ff6b6b">被一个线程独占</text>
+      <rect x="370" y="110" width="220" height="50" rx="8" fill="#3a2230" stroke="#ff6b6b"/>
+      <text x="480" y="132" text-anchor="middle" font-size="12" fill="#ff6b6b">持锁线程</text>
+      <text x="480" y="150" text-anchor="middle" font-size="11" fill="#c8d6ee">FoldedTreeSet.get() 极慢</text>
+      <line x1="480" y1="80" x2="480" y2="110" stroke="#ff6b6b" stroke-width="2"/>
+      <g font-size="11" fill="#ffc857">
+        <rect x="60" y="200" width="120" height="40" rx="6" fill="#2b2540" stroke="#ffc857"/><text x="120" y="225" text-anchor="middle">BLOCKED 读线程</text>
+        <rect x="220" y="200" width="120" height="40" rx="6" fill="#2b2540" stroke="#ffc857"/><text x="280" y="225" text-anchor="middle">BLOCKED 读线程</text>
+        <rect x="380" y="200" width="120" height="40" rx="6" fill="#2b2540" stroke="#ffc857"/><text x="440" y="225" text-anchor="middle">BLOCKED 读线程</text>
+        <rect x="540" y="200" width="120" height="40" rx="6" fill="#2b2540" stroke="#ffc857"/><text x="600" y="225" text-anchor="middle">… 共 816 个</text>
+      </g>
+      <g stroke="#ffc857" stroke-width="1.5" fill="none">
+        <path d="M120 200 C120 160 360 150 430 160"/><path d="M280 200 C280 170 400 155 450 160"/>
+        <path d="M440 200 C440 180 470 165 478 160"/><path d="M600 200 C600 170 520 155 500 160"/>
+      </g>
+      <text x="760" y="200" font-size="12" fill="#9fb3d1">全部 wait() 在同一个锁</text>
+      <text x="760" y="222" font-size="12" fill="#9fb3d1">→ 读请求排队堆积</text>
+    </svg>
+  </div>
+
+  <h2>三、退化：同一套代码，为什么时好时坏</h2>
+  <div class="panel">
+    <div class="big">关键：退化的是<b>节点填充率</b>，不是树的平衡性。红黑树始终自平衡、树高正常；变的是每个节点里装的元素变少，节点数变多。 <span class="tag t-fact">已证实·源码 fillRatio()</span></div>
+    <div class="row" style="margin-top:12px">
+      <div>
+        <svg viewBox="0 0 440 300" xmlns="http://www.w3.org/2000/svg">
+          <text x="220" y="22" text-anchor="middle" font-size="14" fill="#5aa9ff">正常 · 刚重启：节点装得满</text>
+          <g stroke="#5aa9ff" stroke-width="1.6" fill="none">
+            <line x1="220" y1="60" x2="130" y2="115"/><line x1="220" y1="60" x2="310" y2="115"/>
+            <line x1="130" y1="115" x2="85" y2="170"/><line x1="130" y1="115" x2="175" y2="170"/>
+            <line x1="310" y1="115" x2="265" y2="170"/><line x1="310" y1="115" x2="355" y2="170"/>
+          </g>
+          <!-- 节点盒子：每个盒子=一个树节点，内部小格=64格，几乎填满 -->
+          <g stroke="#5aa9ff" stroke-width="2" fill="#16283a">
+            <rect x="190" y="45" width="60" height="30" rx="5"/>
+            <rect x="100" y="100" width="60" height="30" rx="5"/><rect x="280" y="100" width="60" height="30" rx="5"/>
+            <rect x="55" y="155" width="60" height="30" rx="5"/><rect x="145" y="155" width="60" height="30" rx="5"/>
+            <rect x="235" y="155" width="60" height="30" rx="5"/><rect x="325" y="155" width="60" height="30" rx="5"/>
+          </g>
+          <g fill="#5aa9ff">
+            <rect x="194" y="49" width="12" height="10"/><rect x="207" y="49" width="12" height="10"/><rect x="220" y="49" width="12" height="10"/><rect x="233" y="49" width="12" height="10"/>
+            <rect x="194" y="61" width="12" height="10"/><rect x="207" y="61" width="12" height="10"/><rect x="220" y="61" width="12" height="10"/><rect x="233" y="61" width="12" height="10"/>
+            <rect x="104" y="104" width="12" height="10"/><rect x="117" y="104" width="12" height="10"/><rect x="130" y="104" width="12" height="10"/><rect x="143" y="104" width="12" height="10"/>
+            <rect x="104" y="116" width="12" height="10"/><rect x="117" y="116" width="12" height="10"/><rect x="130" y="116" width="12" height="10"/><rect x="143" y="116" width="12" height="10"/>
+            <rect x="284" y="104" width="12" height="10"/><rect x="297" y="104" width="12" height="10"/><rect x="310" y="104" width="12" height="10"/><rect x="323" y="104" width="12" height="10"/>
+            <rect x="284" y="116" width="12" height="10"/><rect x="297" y="116" width="12" height="10"/><rect x="310" y="116" width="12" height="10"/><rect x="323" y="116" width="12" height="10"/>
+            <rect x="59" y="159" width="12" height="10"/><rect x="72" y="159" width="12" height="10"/><rect x="85" y="159" width="12" height="10"/><rect x="98" y="159" width="12" height="10"/>
+            <rect x="59" y="171" width="12" height="10"/><rect x="72" y="171" width="12" height="10"/><rect x="85" y="171" width="12" height="10"/><rect x="98" y="171" width="12" height="10"/>
+            <rect x="149" y="159" width="12" height="10"/><rect x="162" y="159" width="12" height="10"/><rect x="175" y="159" width="12" height="10"/><rect x="188" y="159" width="12" height="10"/>
+            <rect x="149" y="171" width="12" height="10"/><rect x="162" y="171" width="12" height="10"/><rect x="175" y="171" width="12" height="10"/><rect x="188" y="171" width="12" height="10"/>
+            <rect x="239" y="159" width="12" height="10"/><rect x="252" y="159" width="12" height="10"/><rect x="265" y="159" width="12" height="10"/><rect x="278" y="159" width="12" height="10"/>
+            <rect x="239" y="171" width="12" height="10"/><rect x="252" y="171" width="12" height="10"/><rect x="265" y="171" width="12" height="10"/><rect x="278" y="171" width="12" height="10"/>
+            <rect x="329" y="159" width="12" height="10"/><rect x="342" y="159" width="12" height="10"/><rect x="355" y="159" width="12" height="10"/><rect x="368" y="159" width="12" height="10"/>
+            <rect x="329" y="171" width="12" height="10"/><rect x="342" y="171" width="12" height="10"/><rect x="355" y="171" width="12" height="10"/><rect x="368" y="171" width="12" height="10"/>
+          </g>
+          <text x="220" y="212" text-anchor="middle" font-size="12" fill="#3ddc97">节点少、每个几乎装满</text>
+          <text x="220" y="234" text-anchor="middle" font-size="11" fill="#9fb3d1">fillRatio 接近 1.0，get 经过节点少 → 31ms</text>
+          <rect x="70" y="252" width="300" height="12" rx="6" fill="#0b1426"/>
+          <rect x="70" y="252" width="282" height="12" rx="6" fill="#3ddc97"/>
+          <text x="220" y="282" text-anchor="middle" font-size="11" fill="#9fb3d1">节点填充率 fillRatio ≈ 94%</text>
+        </svg>
+      </div>
+      <div>
+        <svg viewBox="0 0 440 300" xmlns="http://www.w3.org/2000/svg">
+          <text x="220" y="22" text-anchor="middle" font-size="14" fill="#ff6b6b">退化 · 长期高频增删后</text>
+          <text x="220" y="38" text-anchor="middle" font-size="10" fill="#ffc857">注意：树仍然平衡，不是斜链</text>
+          <g stroke="#ff6b6b" stroke-width="1.6" fill="none">
+            <line x1="220" y1="65" x2="130" y2="120"/><line x1="220" y1="65" x2="310" y2="120"/>
+            <line x1="130" y1="120" x2="85" y2="175"/><line x1="130" y1="120" x2="175" y2="175"/>
+            <line x1="310" y1="120" x2="265" y2="175"/><line x1="310" y1="120" x2="355" y2="175"/>
+            <line x1="85" y1="175" x2="60" y2="225"/><line x1="355" y1="175" x2="380" y2="225"/>
+          </g>
+          <!-- 节点盒子：稀疏，每个只装 1~2 格；节点数增加（多画两个） -->
+          <g stroke="#ff6b6b" stroke-width="2" fill="#3a2230">
+            <rect x="190" y="50" width="60" height="30" rx="5"/>
+            <rect x="100" y="105" width="60" height="30" rx="5"/><rect x="280" y="105" width="60" height="30" rx="5"/>
+            <rect x="55" y="160" width="60" height="30" rx="5"/><rect x="145" y="160" width="60" height="30" rx="5"/>
+            <rect x="235" y="160" width="60" height="30" rx="5"/><rect x="325" y="160" width="60" height="30" rx="5"/>
+            <rect x="30" y="210" width="60" height="28" rx="5"/><rect x="350" y="210" width="60" height="28" rx="5"/>
+          </g>
+          <g fill="#ff6b6b">
+            <rect x="194" y="54" width="12" height="10"/><rect x="207" y="54" width="12" height="10"/>
+            <rect x="104" y="109" width="12" height="10"/><rect x="117" y="109" width="12" height="10"/>
+            <rect x="284" y="109" width="12" height="10"/><rect x="297" y="109" width="12" height="10"/>
+            <rect x="59" y="164" width="12" height="10"/><rect x="72" y="164" width="12" height="10"/>
+            <rect x="149" y="164" width="12" height="10"/><rect x="162" y="164" width="12" height="10"/>
+            <rect x="239" y="164" width="12" height="10"/><rect x="252" y="164" width="12" height="10"/>
+            <rect x="329" y="164" width="12" height="10"/><rect x="342" y="164" width="12" height="10"/>
+            <rect x="34" y="214" width="12" height="10"/><rect x="47" y="214" width="12" height="10"/>
+            <rect x="354" y="214" width="12" height="10"/><rect x="367" y="214" width="12" height="10"/>
+          </g>
+          <text x="220" y="258" text-anchor="middle" font-size="12" fill="#ff6b6b">节点变多、每个只装几格</text>
+          <text x="220" y="278" text-anchor="middle" font-size="11" fill="#9fb3d1">fillRatio 下降，get 比较次数增加 → 6640ms</text>
+          <rect x="70" y="288" width="300" height="10" rx="5" fill="#0b1426"/>
+          <rect x="70" y="288" width="60" height="10" rx="5" fill="#ff6b6b"/>
+        </svg>
+      </div>
+    </div>
+    <div class="note">同样的元素数，填充率越低 → 节点数越多 → get() 要穿过的节点和比较越多；删块风暴不断制造稀疏节点，填充率持续下降。重启让 volumeMap 重建、重新紧凑插入，填充率回到接近 1.0，所以"重启后能好一阵"。 <span class="tag t-infer">推断</span></div>
+  </div>
+
+  <h2>四、用数字看影响</h2>
+  <div class="panel">
+    <svg viewBox="0 0 960 300" xmlns="http://www.w3.org/2000/svg">
+      <!-- 816 线程：小方块 -->
+      <text x="60" y="28" font-size="13" fill="#ffc857">① 等待线程数（jstack 实测，17:30→17:36 从 0 涨到 816）</text>
+      <g fill="#ffc857">
+        <rect x="60" y="42" width="16" height="16" rx="2"/><rect x="82" y="42" width="16" height="16" rx="2"/>
+        <rect x="104" y="42" width="16" height="16" rx="2"/><rect x="126" y="42" width="16" height="16" rx="2"/>
+        <rect x="148" y="42" width="16" height="16" rx="2"/><rect x="170" y="42" width="16" height="16" rx="2"/>
+        <rect x="192" y="42" width="16" height="16" rx="2"/><rect x="214" y="42" width="16" height="16" rx="2"/>
+        <rect x="60" y="64" width="16" height="16" rx="2"/><rect x="82" y="64" width="16" height="16" rx="2"/>
+        <rect x="104" y="64" width="16" height="16" rx="2"/><rect x="126" y="64" width="16" height="16" rx="2"/>
+        <rect x="148" y="64" width="16" height="16" rx="2"/><rect x="170" y="64" width="16" height="16" rx="2"/>
+        <rect x="192" y="64" width="16" height="16" rx="2"/><rect x="214" y="64" width="16" height="16" rx="2"/>
+      </g>
+      <text x="245" y="60" font-size="26" fill="#ff6b6b" font-weight="bold">816</text>
+      <text x="330" y="58" font-size="13" fill="#9fb3d1">个读线程同时 BLOCKED 在同一个锁</text>
+
+      <!-- 读延迟柱 -->
+      <text x="60" y="128" font-size="13" fill="#ffc857">② 单次读 block 延迟（重启前后实测）</text>
+      <rect x="120" y="150" width="120" height="110" fill="#ff6b6b" rx="4"/>
+      <text x="180" y="142" text-anchor="middle" font-size="13" fill="#ff6b6b">6640 ms</text>
+      <text x="180" y="280" text-anchor="middle" font-size="12" fill="#9fb3d1">重启前 · 退化态</text>
+      <rect x="380" y="250" width="120" height="10" fill="#3ddc97" rx="4"/>
+      <text x="440" y="242" text-anchor="middle" font-size="13" fill="#3ddc97">31 ms</text>
+      <text x="440" y="280" text-anchor="middle" font-size="12" fill="#9fb3d1">重启后 · 重建态</text>
+      <text x="560" y="200" font-size="22" fill="#e6edf7" font-weight="bold">相差 214 倍</text>
+
+      <!-- 56 分钟 -->
+      <text x="60" y="120" font-size="0" fill="#000"></text>
+      <rect x="700" y="150" width="220" height="110" rx="8" fill="#2b2540" stroke="#ff6b6b"/>
+      <text x="810" y="195" text-anchor="middle" font-size="22" fill="#ff6b6b" font-weight="bold">56 分钟</text>
+      <text x="810" y="222" text-anchor="middle" font-size="12" fill="#9fb3d1">task 148 端到端卡住</text>
+      <text x="810" y="245" text-anchor="middle" font-size="11" fill="#9fb3d1">这是该 task 多花的总时间</text>
+    </svg>
+    <div class="note">
+      <span class="tag t-fact">已证实</span>以上四个数字均来自 jstack 序列、重启前后实测与应用侧观测。<br>
+      <span class="tag t-na">无实测</span>"单次 get 平均耗时""平衡/退化各耗多长"没有埋点数据，不能由端到端延迟换算，待部署后压测补测。
+    </div>
+  </div>
+
+  <h2>五、修复：换成 LightWeightResizableGSet</h2>
+  <div class="panel">
+    <div class="big">DataNode 的 ReplicaMap 底层容器从 FoldedTreeSet 换成 LightWeightResizableGSet：数组 + 链表，无树结构，不会随运行时长退化。 <span class="tag t-fix">修复</span></div>
+
+    <h3>整体结构：哈希数组 + 链表，next 指针挂在元素自己身上</h3>
+    <svg viewBox="0 0 960 340" xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <marker id="ar" markerWidth="8" markerHeight="8" refX="7" refY="3" orient="auto">
+          <path d="M0,0 L7,3 L0,6 Z" fill="#ffc857"/>
+        </marker>
+      </defs>
+      <!-- 桶数组 -->
+      <text x="60" y="26" font-size="13" fill="#3ddc97">entries[] 数组（容量 2 的幂）</text>
+      <g fill="#16283a" stroke="#3ddc97" stroke-width="2">
+        <rect x="60" y="40" width="90" height="40" rx="5"/>
+        <rect x="160" y="40" width="90" height="40" rx="5"/>
+        <rect x="260" y="40" width="90" height="40" rx="5"/>
+        <rect x="360" y="40" width="90" height="40" rx="5"/>
+        <rect x="460" y="40" width="90" height="40" rx="5"/>
+      </g>
+      <g font-size="12" fill="#9fb3d1" text-anchor="middle">
+        <text x="105" y="65">桶0</text><text x="205" y="65">桶1</text><text x="305" y="65">桶2</text><text x="405" y="65">桶3</text><text x="505" y="65">桶4</text>
+      </g>
+      <!-- hash 定位箭头 -->
+      <path d="M690 40 C600 20 480 30 305 40" stroke="#ffc857" stroke-width="2" fill="none" marker-end="url(#ar)"/>
+      <text x="700" y="34" font-size="12" fill="#ffc857">blockId.hashCode() &amp; hash_mask</text>
+      <text x="700" y="56" font-size="11" fill="#9fb3d1">直接算出桶下标，无需遍历树</text>
+
+      <!-- 桶2 的链表：元素自带 next -->
+      <text x="60" y="125" font-size="13" fill="#ffc857">桶2 中的冲突链表（next 挂在元素自己身上）</text>
+      <g>
+        <rect x="260" y="145" width="150" height="58" rx="6" fill="#3a2f1e" stroke="#ffc857" stroke-width="2"/>
+        <text x="335" y="166" text-anchor="middle" font-size="11" fill="#e6edf7">ReplicaInfo A</text>
+        <text x="335" y="184" text-anchor="middle" font-size="10" fill="#ffc857">next → B</text>
+        <rect x="440" y="145" width="150" height="58" rx="6" fill="#3a2f1e" stroke="#ffc857" stroke-width="2"/>
+        <text x="515" y="166" text-anchor="middle" font-size="11" fill="#e6edf7">ReplicaInfo B</text>
+        <text x="515" y="184" text-anchor="middle" font-size="10" fill="#ffc857">next → C</text>
+        <rect x="620" y="145" width="150" height="58" rx="6" fill="#3a2f1e" stroke="#ffc857" stroke-width="2"/>
+        <text x="695" y="166" text-anchor="middle" font-size="11" fill="#e6edf7">ReplicaInfo C</text>
+        <text x="695" y="184" text-anchor="middle" font-size="10" fill="#9fb3d1">next → null</text>
+      </g>
+      <g stroke="#ffc857" stroke-width="1.5" fill="none" marker-end="url(#ar)">
+        <line x1="410" y1="174" x2="438" y2="174"/>
+        <line x1="590" y1="174" x2="618" y2="174"/>
+      </g>
+      <line x1="305" y1="80" x2="305" y2="145" stroke="#3ddc97" stroke-width="2" stroke-dasharray="4 3"/>
+      <text x="60" y="235" font-size="12" fill="#c8d6ee">get()：算出桶下标 → 沿 next 链比较，命中即返回；put()：插到链表头</text>
+
+      <!-- 扩容 -->
+      <rect x="60" y="260" width="400" height="58" rx="8" fill="#1b2a49" stroke="#5aa9ff"/>
+      <text x="260" y="283" text-anchor="middle" font-size="12" fill="#5aa9ff">可扩容：元素超过阈值（默认 0.75）</text>
+      <text x="260" y="304" text-anchor="middle" font-size="11" fill="#9fb3d1">数组长度翻倍，重新分布；LightWeightGSet 则不扩容</text>
+    </svg>
+
+    <h3>与 Java HashMap / HashSet 的区别：省掉包装对象</h3>
+    <svg viewBox="0 0 960 250" xmlns="http://www.w3.org/2000/svg">
+      <!-- Java 侧 -->
+      <text x="240" y="26" text-anchor="middle" font-size="14" fill="#ff6b6b">Java HashMap：next 在包装对象 Node 里</text>
+      <rect x="70" y="50" width="340" height="160" rx="8" fill="#3a2230" stroke="#ff6b6b"/>
+      <text x="90" y="76" font-size="11" fill="#9fb3d1">数组桶 →</text>
+      <rect x="165" y="60" width="120" height="34" rx="5" fill="#16283a" stroke="#ff6b6b"/>
+      <text x="225" y="82" text-anchor="middle" font-size="11" fill="#e6edf7">Node 包装对象</text>
+      <text x="100" y="118" font-size="11" fill="#ff6b6b">Node 内含：</text>
+      <text x="100" y="140" font-size="11" fill="#c8d6ee">hash · key · value · <tspan fill="#ff6b6b">next</tspan></text>
+      <text x="100" y="168" font-size="11" fill="#ffc857">每个元素都要多一个 Node 对象</text>
+      <text x="100" y="190" font-size="11" fill="#ffc857">next 由 HashMap 自己维护</text>
+
+      <!-- GSet 侧 -->
+      <text x="720" y="26" text-anchor="middle" font-size="14" fill="#3ddc97">GSet：next 在元素自己身上</text>
+      <rect x="550" y="50" width="340" height="160" rx="8" fill="#16283a" stroke="#3ddc97"/>
+      <text x="570" y="76" font-size="11" fill="#9fb3d1">数组桶 →</text>
+      <rect x="645" y="60" width="150" height="34" rx="5" fill="#3a2f1e" stroke="#ffc857"/>
+      <text x="720" y="82" text-anchor="middle" font-size="11" fill="#e6edf7">ReplicaInfo 本身</text>
+      <text x="580" y="118" font-size="11" fill="#3ddc97">元素自己实现 LinkedElement：</text>
+      <text x="580" y="140" font-size="11" fill="#c8d6ee">数据字段 + <tspan fill="#3ddc97">next 字段</tspan></text>
+      <text x="580" y="168" font-size="11" fill="#ffc857">没有 Node 包装对象，省内存</text>
+      <text x="580" y="190" font-size="11" fill="#ffc857">next 由元素自己保存（依赖外部）</text>
+    </svg>
+    <div class="note">
+      源码：LightWeightGSet.java（get/put 用 e.getNext() 遍历）、LightWeightResizableGSet.java（超阈值翻倍扩容）；ReplicaInfo.java 第 40 行 implements LinkedElement，第 43 行 <b>next 字段</b>，第 310/315 行 getNext/setNext。
+    </div>
+  </div>
+
+  <h2>六、为什么之前修复不了</h2>
+  <div class="panel">
+    <svg viewBox="0 0 960 300" xmlns="http://www.w3.org/2000/svg">
+      <text x="480" y="28" text-anchor="middle" font-size="14" fill="#e6edf7">三个原因叠加，所以 3.1.1 上一直修不了</text>
+
+      <!-- 块1 -->
+      <rect x="40" y="70" width="200" height="120" rx="10" fill="#3a2230" stroke="#ff6b6b"/>
+      <text x="140" y="98" text-anchor="middle" font-size="13" fill="#ff6b6b">① 当前版本</text>
+      <text x="140" y="126" text-anchor="middle" font-size="12" fill="#e6edf7">Hadoop 3.1.1</text>
+      <text x="140" y="150" text-anchor="middle" font-size="11" fill="#9fb3d1">含 FoldedTreeSet</text>
+      <text x="140" y="172" text-anchor="middle" font-size="11" fill="#9fb3d1">无修复</text>
+
+      <!-- 箭头 -->
+      <line x1="245" y1="130" x2="290" y2="130" stroke="#9fb3d1" stroke-width="2"/>
+
+      <!-- 块2 -->
+      <rect x="295" y="70" width="200" height="120" rx="10" fill="#2b2540" stroke="#9fb3d1"/>
+      <text x="395" y="98" text-anchor="middle" font-size="13" fill="#c8d6ee">② 社区态度</text>
+      <text x="395" y="126" text-anchor="middle" font-size="12" fill="#e6edf7">HDFS-15131</text>
+      <text x="395" y="150" text-anchor="middle" font-size="12" fill="#ffc857">Won't Fix</text>
+      <text x="395" y="172" text-anchor="middle" font-size="11" fill="#9fb3d1">reporter 无法复现</text>
+
+      <line x1="500" y1="130" x2="545" y2="130" stroke="#9fb3d1" stroke-width="2"/>
+
+      <!-- 块3 -->
+      <rect x="550" y="70" width="200" height="120" rx="10" fill="#3a2f1e" stroke="#ffc857"/>
+      <text x="650" y="98" text-anchor="middle" font-size="13" fill="#ffc857">③ 官方修复</text>
+      <text x="650" y="126" text-anchor="middle" font-size="12" fill="#e6edf7">HDFS-13671</text>
+      <text x="650" y="150" text-anchor="middle" font-size="11" fill="#9fb3d1">落在 3.2.3 / 3.3.2+</text>
+      <text x="650" y="172" text-anchor="middle" font-size="11" fill="#9fb3d1">集群未升到该版本</text>
+
+      <line x1="755" y1="130" x2="800" y2="130" stroke="#9fb3d1" stroke-width="2"/>
+
+      <!-- 块4 -->
+      <rect x="805" y="70" width="120" height="120" rx="10" fill="#16283a" stroke="#3ddc97"/>
+      <text x="865" y="98" text-anchor="middle" font-size="12" fill="#3ddc97">④ 本次</text>
+      <text x="865" y="124" text-anchor="middle" font-size="11" fill="#e6edf7">内部提交</text>
+      <text x="865" y="148" text-anchor="middle" font-size="10" fill="#9fb3d1">2026-12-05</text>
+      <text x="865" y="170" text-anchor="middle" font-size="10" fill="#9fb3d1">自己回移植</text>
+
+      <rect x="120" y="225" width="720" height="44" rx="8" fill="#1b2a49" stroke="#5aa9ff"/>
+      <text x="480" y="252" text-anchor="middle" font-size="13" fill="#5aa9ff">结论：3.1.1 不含修复 + 社区对退化 Won't Fix → 只能自己把 DN 侧改动回移植到当前版本</text>
+    </svg>
+    <div class="note">提交说明写明：adapted from 56d249759fc, DataNode side only — 只移植 DataNode 侧，不升大版本。</div>
+  </div>
+
+  <h2>七、结论与后续</h2>
+  <div class="panel">
+    <div class="big">结论 <span class="tag t-infer">推断</span></div>
+    <div>该提交从数据结构层面消除了 FoldedTreeSet 退化，与已证实的"持锁线程卡在 FoldedTreeSet.get()"现场直接对应，是针对本次长尾的根因修复，而非绕行方案。</div>
+    <h3>建议后续动作</h3>
+    <table>
+      <tr><th>动作</th><th>说明</th></tr>
+      <tr><td>灰度部署</td><td>先在 1~2 台 DN 升级含该提交的 Hadoop，观察读延迟与 BLOCKED 线程数</td></tr>
+      <tr><td>验证指标</td><td>读 block 延迟（目标维持 31ms 量级）、jstack BLOCKED 数（目标归零）、块报告正常</td></tr>
+      <tr><td>长期方案</td><td>升级到 3.3.2+（同时含 HDFS-13359 / HDFS-15160 / HDFS-13671 等修复）；本提交作为无法跨版本升级时的定点回移植</td></tr>
+      <tr><td>待补证据</td><td>部署后压测：高频增删场景下 get 耗时不随运行时长上升（这是封死"退化"推断的关键数据）</td></tr>
+    </table>
+  </div>
+
+  <div class="foot">
+    说明：本页"已证实"项来自 jstack 序列与重启前后实测；"推断"项为基于上游 JIRA（HDFS-15131 Won't Fix）与代码机制的判断，尚缺部署后的压测数据封死。
+  </div>
+
+</div>
+</body>
+</html>
