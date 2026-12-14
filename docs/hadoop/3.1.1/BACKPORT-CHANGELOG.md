@@ -121,6 +121,8 @@ ContainerLifecycle3600s99thPercentileMillis
 | HDFS-13671 | 56d249759fc      | **仅 DN 部分**：`ReplicaMap` 从 `FoldedTreeSet` 改为 `LightWeightResizableGSet`，避免长期增删后树失衡导致读退化 |
 | HDFS-18055 | in-house         | 修复 `ProvidedVolumeImpl` 双 GSet 共享导致 `volumeMap` 桶链断裂的问题 |
 
+详细分析见 [HDFS DataNode 读长尾故障分析与修复报告](/hadoop/3.1.1/HDFS-13671-DN.html)。
+
 ## 20261213 HDFS 受保护目录
 
 `fs.protected.directories` 原本只在 delete 路径拦截；回收站开启时 `hdfs dfs -rm` 走 rename 到 `.Trash` 即可绕过。
